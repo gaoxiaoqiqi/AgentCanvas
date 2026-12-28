@@ -2,16 +2,34 @@ import { origin } from "../core/document.ts";
 import { overlaps } from "../core/layout.ts";
 import { textWidth } from "../core/nodes.ts";
 import type { NodeTypes } from "../core/nodes.ts";
-import type { CanvasBox, CanvasDocument, CanvasEdge, CanvasNode, Endpoint, Rect } from "../core/types.ts";
+import type { CanvasBox, CanvasDocument, CanvasEdge, CanvasNode, Rect } from "../core/types.ts";
 
 export interface SceneNode {
   id: string;
   node: CanvasNode;
   rect: Rect;
+  /** The node, its box or the whole canvas is read-only. */
+  locked: boolean;
+}
+
+export interface SceneBox {
+  id: string;
+  box: CanvasBox;
+  /** What is drawn. A collapsed box keeps its full size in the document, so that opening it hits nothing. */
+  rect: Rect;
+  /** How many nodes are in it. */
+  count: number;
 }
 
 export interface SceneEdge {
+  /** The first of `ids`. */
   edge: CanvasEdge;
+  /** Edges of the same type between the same two objects are drawn as one. */
+  ids: readonly string[];
+  /** The objects it is drawn between: for a node in a collapsed box, that box. */
+  from: string;
+  to: string;
+  label: string;
   /** Start, two control points, end. */
   curve: readonly [number, number, number, number, number, number, number, number];
   bounds: Rect;
@@ -19,32 +37,61 @@ export interface SceneEdge {
 
 export interface Scene {
   document: CanvasDocument;
+  /** Without those in collapsed boxes. */
   nodes: Map<string, SceneNode>;
-  boxes: CanvasBox[];
+  boxes: Map<string, SceneBox>;
   edges: SceneEdge[];
 }
 
+export const COLLAPSED = 84;
+
 /** Geometry of a document. Entries that did not change keep their identity from `previous`. */
-export function buildScene(document: CanvasDocument, types: NodeTypes, previous?: Scene): Scene {
+export function buildScene(document: CanvasDocument, types: NodeTypes, previous?: Scene, hidden: ReadonlySet<string> = NONE): Scene {
+  const boxes = new Map<string, SceneBox>();
+  for (const box of Object.values(document.boxes)) {
+    const h = box.collapsed ? Math.min(COLLAPSED, box.size.h) : box.size.h;
+    boxes.set(box.id, { id: box.id, box, rect: { x: box.at.x, y: box.at.y, w: box.size.w, h }, count: 0 });
+  }
   const nodes = new Map<string, SceneNode>();
+  const inside = new Map<string, string>();
   for (const node of Object.values(document.nodes)) {
+    const home = node.at.box === null ? undefined : boxes.get(node.at.box);
+    if (home) home.count++;
+    if (home?.box.collapsed) {
+      inside.set(node.id, home.id);
+      continue;
+    }
     const at = origin(document, node.at);
     const { size } = types.size(node);
     const old = previous?.nodes.get(node.id);
-    const same = old && old.node === node && old.rect.x === at.x && old.rect.y === at.y && old.rect.w === size.w && old.rect.h === size.h;
-    nodes.set(node.id, same ? old : { id: node.id, node, rect: { x: at.x, y: at.y, w: size.w, h: size.h } });
+    const locked = document.readonly === true || home?.box.readonly === true || node.readonly === true;
+    const same = old && old.node === node && old.locked === locked && old.rect.x === at.x && old.rect.y === at.y && old.rect.w === size.w && old.rect.h === size.h;
+    nodes.set(node.id, same ? old : { id: node.id, node, rect: { x: at.x, y: at.y, w: size.w, h: size.h }, locked });
   }
-  const rectOf = (end: Endpoint): Rect | undefined => {
-    const box = Object.hasOwn(document.boxes, end.id) ? document.boxes[end.id] : undefined;
-    return box ? { x: box.at.x, y: box.at.y, w: box.size.w, h: box.size.h } : nodes.get(end.id)?.rect;
-  };
-  const edges: SceneEdge[] = [];
+  const groups = new Map<string, { edge: CanvasEdge; ids: string[]; from: string; to: string }>();
   for (const edge of Object.values(document.edges)) {
-    const from = rectOf(edge.from);
-    const to = rectOf(edge.to);
-    if (from && to) edges.push({ edge, ...route(from, to) });
+    if (hidden.has(edge.type)) continue;
+    const [from, to] = [inside.get(edge.from.id) ?? edge.from.id, inside.get(edge.to.id) ?? edge.to.id];
+    if (from === to) continue; // both ends in one collapsed box
+    const key = JSON.stringify([edge.type, from, to]);
+    const group = groups.get(key);
+    if (group) group.ids.push(edge.id);
+    else groups.set(key, { edge, ids: [edge.id], from, to });
   }
-  return { document, nodes, boxes: Object.values(document.boxes), edges };
+  const edges: SceneEdge[] = [];
+  for (const { edge, ids, from, to } of groups.values()) {
+    const [a, b] = [(boxes.get(from) ?? nodes.get(from))?.rect, (boxes.get(to) ?? nodes.get(to))?.rect];
+    const label = ids.length > 1 ? `${edge.label === "" ? "" : `${edge.label} 等 `}${ids.length} 条` : edge.label;
+    if (a && b) edges.push({ edge, ids, from, to, label, ...route(a, b) });
+  }
+  return { document, nodes, boxes, edges };
+}
+
+const NONE: ReadonlySet<string> = new Set();
+
+/** The rectangle of a node or a box. */
+export function rectOf(scene: Scene, id: string): Rect | undefined {
+  return (scene.nodes.get(id) ?? scene.boxes.get(id))?.rect;
 }
 
 /** A curve between the sides that face each other. */

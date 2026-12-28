@@ -265,6 +265,17 @@ export const scenarios: Record<string, (ms: number) => Promise<Result>> = {
     const view = await open(await dense(), { initial: { x: 500, y: 500, zoom: 0.6 } });
     return record(ms * 2, (t) => { if (t % 1000 < 500) view.engine.panBy({ x: 60 * (t % 4000 < 2000 ? 1 : -1), y: 25 }); });
   },
+  "拖一张重卡片，60%，周围也是": async (ms) => {
+    const view = await open(await dense(), { initial: { x: 500, y: 500, zoom: 0.6 } });
+    const { id, rect } = [...view.engine.scene.nodes.values()].find(({ rect: r }) => r.x > 1200 && r.y > 900) as { id: string; rect: { x: number; y: number } };
+    return record(ms, (t) => view.engine.setDraft({ move: { from: new Map([[id, rect]]), by: { x: 200 * Math.sin(t / 300), y: 150 * Math.cos(t / 300) } } }));
+  },
+  "拖一个装着 25 张重卡片的盒子，60%": async (ms) => {
+    const view = await open(await build(500), { initial: { x: 0, y: 0, zoom: 0.6 } });
+    const [box] = [...view.engine.scene.boxes.values()];
+    if (!box) throw new Error("no box");
+    return record(ms, (t) => view.engine.setDraft({ move: { from: new Map([[box.id, box.rect]]), by: { x: 200 * Math.sin(t / 300), y: 150 * Math.cos(t / 300) } } }));
+  },
   "平移时 Agent 在同一页面提交 200 个操作": async (ms) => {
     const source = createMemorySource({ document: await build(500) });
     const canvas = createCanvas({ source, types: [card] });

@@ -1,32 +1,49 @@
 import {
-  Component, Suspense, memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState,
-  useSyncExternalStore,
+  Component, Suspense, createContext, memo, useCallback, useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef,
+  useState, useSyncExternalStore,
 } from "react";
-import type { ComponentType, ReactNode, Ref } from "react";
+import type { ComponentType, ReactNode, Ref, RefObject } from "react";
 import { flushSync } from "react-dom";
+import type { Canvas } from "../core/canvas.ts";
 import { NodeTypes } from "../core/nodes.ts";
-import type { CanvasDocument, CanvasNode, JsonObject, NodeType, Size } from "../core/types.ts";
+import type { Actor, CanvasDocument, CanvasNode, JsonObject, NodeType, Operation, Size } from "../core/types.ts";
 import type { Camera } from "./camera.ts";
+import { Commands } from "./commands.ts";
+import type { Feature } from "./commands.ts";
 import { Engine } from "./engine.ts";
+import { CardContext } from "./field.ts";
 import type { FormOptions } from "./forms.ts";
+import { Layer } from "./layer.tsx";
+import type { LayerHandle } from "./layer.tsx";
+import type { MenuContext, MenuItem } from "./menu.ts";
 import type { EdgeStyle } from "./painter.ts";
+import type { DrawShape } from "./shape.ts";
 import { STYLE } from "./theme.ts";
 
 export interface BodyProps<Data extends object = JsonObject> {
   node: CanvasNode;
   data: Data;
   computed: JsonObject | undefined;
+  /** Nothing in this node can be changed: it, its box or the canvas is read-only, or the canvas is only being shown. */
+  readonly: boolean;
+  /** Changes the node on behalf of the user. Resolves to whether it was accepted; the user is told if not. */
+  update(change: NodeUpdate): Promise<boolean>;
 }
 
-export interface NodeView {
-  // Each type's body knows its own data.
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  Body: ComponentType<BodyProps<any>>;
-}
+/** The fields of the `updateNode` operation. */
+export type NodeUpdate = Omit<Extract<Operation, { op: "updateNode" }>, "op" | "id">;
+
+/** Either a component inside a card, or a shape of its own, drawn on the canvas, for nodes that nobody types into. */
+// Each type's view knows its own data.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export type NodeView = { Body: ComponentType<BodyProps<any>>; draw?: never } | { draw: DrawShape<any>; Body?: never };
 
 const registered = new Map<string, NodeView>();
 
-/** Gives a node type its React component. Only for the interface; `core` knows nothing of it. */
+const viewOf = (views: Record<string, NodeView> | undefined, type: string): NodeView | undefined =>
+  (views && Object.hasOwn(views, type) ? views[type] : registered.get(type));
+
+/** Gives a node type its React component, or its shape. Only for the interface; `core` knows nothing of it. */
 export function registerView(type: string, view: NodeView): void {
   registered.set(type, view);
 }
@@ -37,6 +54,11 @@ export interface CanvasHandle {
   /** Shows the given objects, or everything. */
   fit(ids?: readonly string[]): void;
   refreshTheme(): void;
+  select(ids: readonly string[]): void;
+  /** Shows the user a short message for a few seconds. */
+  notify(message: string): void;
+  /** What menu and keyboard do, for buttons of your own. */
+  readonly commands: Commands;
   /** For tests and measurements. */
   readonly engine: Engine;
 }
@@ -45,15 +67,29 @@ export interface CanvasViewProps {
   document: CanvasDocument;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   types: NodeType<any>[];
+  /** Where changes go. Without it the canvas can be looked at, but not changed. */
+  canvas?: Canvas;
+  /** Who changes things here. Default: the user "user". */
+  actor?: Actor;
+  /** Turns single abilities off: `{ connect: false }`. */
+  features?: Partial<Record<Feature, boolean>>;
+  /** The type of the edges users draw. */
+  edgeType?: string;
+  /** Edges of these types are not shown. */
+  hiddenEdgeTypes?: readonly string[];
+  /** Adds to the menu or leaves things out. */
+  menu?(items: MenuItem[], context: MenuContext): MenuItem[];
+  onSelect?(ids: readonly string[]): void;
   /** Views for this canvas alone; others come from `registerView`. */
   views?: Record<string, NodeView>;
+  /** Selects these when the list changes. Users can still select something else. */
   selected?: readonly string[];
   /** Read once, like `types` and `forms`. */
   edgeStyles?: Record<string, EdgeStyle>;
   forms?: Partial<FormOptions>;
   initialCamera?: Camera | "fit";
   theme?: "light" | "dark";
-  /** Natural sizes of cards, to be passed on to `canvas.measure`. */
+  /** Natural sizes of cards. Default: they are passed on to `canvas.measure`. */
   onMeasure?(sizes: Record<string, Size>): void;
   /** After the camera has come to rest. */
   onCamera?(camera: Camera): void;
@@ -63,19 +99,31 @@ export interface CanvasViewProps {
 }
 
 const NONE: readonly string[] = [];
+const SOMEBODY: Actor = { kind: "user", id: "user" };
+export const EngineContext = createContext<Commands | null>(null);
 
 export function CanvasView(props: CanvasViewProps): ReactNode {
-  const { document, views, selected = NONE, theme, children, ref } = props;
+  const { document, views, selected, hiddenEdgeTypes = NONE, theme, children, ref } = props;
   const latest = useRef(props);
   useLayoutEffect(() => {
     latest.current = props;
   });
+  const [types] = useState(() => new NodeTypes(props.types));
   const [engine] = useState(() => new Engine({
-    types: new NodeTypes(props.types), document,
+    types, document,
     ...(props.edgeStyles && { edgeStyles: props.edgeStyles }), ...(props.forms && { forms: props.forms }),
+    shapeOf: (type) => viewOf(latest.current.views, type)?.draw,
     commit: (change) => flushSync(change),
-    onMeasure: (sizes) => latest.current.onMeasure?.(sizes),
+    onMeasure(sizes) {
+      if (latest.current.onMeasure) latest.current.onMeasure(sizes);
+      else void latest.current.canvas?.measure(sizes);
+    },
     onCamera: (camera) => latest.current.onCamera?.(camera),
+  }));
+  const layer = useRef<LayerHandle>(null);
+  const [commands] = useState(() => new Commands(engine, types, () => {
+    const { canvas, actor = SOMEBODY, features = {}, edgeType } = latest.current;
+    return { canvas, actor, features, edgeType, notify: (message) => layer.current?.notify(message) };
   }));
   const root = useRef<HTMLDivElement>(null);
   const sheet = useRef<HTMLDivElement>(null);
@@ -94,60 +142,56 @@ export function CanvasView(props: CanvasViewProps): ReactNode {
     return detach;
   }, [engine]);
   useEffect(() => engine.setDocument(document), [engine, document]);
-  useEffect(() => engine.select(selected), [engine, selected]);
-
-  useEffect(() => {
-    const element = root.current;
-    if (!element) return undefined;
-    // React listens passively, which could not keep the page from zooming.
-    const onWheel = (event: WheelEvent) => {
-      event.preventDefault();
-      const unit = event.deltaMode === WheelEvent.DOM_DELTA_LINE ? 20 : event.deltaMode === WheelEvent.DOM_DELTA_PAGE ? 400 : 1;
-      if (event.ctrlKey || event.metaKey) {
-        const { left, top } = element.getBoundingClientRect();
-        engine.zoomAt({ x: event.clientX - left, y: event.clientY - top }, engine.camera.zoom * Math.exp((-event.deltaY * unit) / 300));
-      } else {
-        engine.panBy({ x: event.deltaX * unit, y: event.deltaY * unit });
-      }
-    };
-    element.addEventListener("wheel", onWheel, { passive: false });
-    return () => element.removeEventListener("wheel", onWheel);
-  }, [engine]);
+  useEffect(() => engine.hideEdges(hiddenEdgeTypes), [engine, hiddenEdgeTypes]);
+  useEffect(() => { if (selected) engine.select(selected); }, [engine, selected]);
+  useEffect(() => engine.subscribeSelection(() => latest.current.onSelect?.(engine.selected)), [engine]);
 
   useImperativeHandle(ref, () => ({
     get camera() { return engine.camera; },
     setCamera: (camera) => engine.setCamera(camera),
     fit: (ids) => engine.fit(ids),
     refreshTheme: () => engine.refreshTheme(),
+    select: (ids) => engine.select(ids),
+    notify: (message) => layer.current?.notify(message),
+    commands,
     engine,
-  }), [engine]);
+  }), [commands, engine]);
 
   return (
-    <div ref={root} className="agentcanvas" data-theme={theme}>
+    <div ref={root} className="agentcanvas" data-theme={theme} tabIndex={-1}>
       <style href="agentcanvas" precedence="low">{STYLE}</style>
       <div ref={sheet} className="ac-sheet">
         <canvas ref={base} />
-        <div ref={content} className="ac-content" data-form="full"><Cards engine={engine} views={views} /></div>
+        <div ref={content} className="ac-content" data-form="full"><Cards engine={engine} commands={commands} views={views} editable={props.canvas !== undefined} /></div>
         <canvas ref={overlay} />
       </div>
-      <div className="ac-controls">{children}</div>
+      <EngineContext value={commands}><div className="ac-controls">{children}</div></EngineContext>
+      <Layer root={root as RefObject<HTMLDivElement | null>} commands={commands} document={document} menu={props.menu} handle={layer} />
     </div>
   );
 }
 
-const Cards = memo(function Cards({ engine, views }: { engine: Engine; views: Record<string, NodeView> | undefined }) {
+interface CardsProps { engine: Engine; commands: Commands; views: Record<string, NodeView> | undefined; editable: boolean }
+
+const Cards = memo(function Cards(props: CardsProps) {
+  const { engine } = props;
   const ids = useSyncExternalStore(engine.subscribeCards, engine.cards, engine.cards);
-  return ids.map((id) => <Card key={id} id={id} engine={engine} views={views} />);
+  return ids.map((id) => <Card key={id} id={id} {...props} />);
 });
 
-const Card = memo(function Card({ id, engine, views }: { id: string; engine: Engine; views: Record<string, NodeView> | undefined }) {
+const Card = memo(function Card({ id, engine, commands, views, editable }: CardsProps & { id: string }) {
   const subscribe = useCallback((listener: () => void) => engine.subscribeCard(id, listener), [engine, id]);
   const read = () => engine.card(id);
   const item = useSyncExternalStore(subscribe, read, read);
   const observe = useCallback((element: HTMLDivElement | null) => (element ? engine.observe(id, element) : undefined), [engine, id]);
+  const context = useMemo(() => ({ engine, id }), [engine, id]);
+  const update = useCallback(async (change: NodeUpdate) => {
+    const result = await commands.submit([{ op: "updateNode", id, ...change }]);
+    return result?.ok === true;
+  }, [commands, id]);
   if (!item) return null;
-  const { node, rect } = item;
-  const Body = (views && Object.hasOwn(views, node.type) ? views[node.type] : registered.get(node.type))?.Body;
+  const { node, rect, locked } = item;
+  const Body = viewOf(views, node.type)?.Body;
   return (
     <div
       ref={observe} className="ac-card" data-node-id={id} data-sized={node.size ? "" : undefined}
@@ -157,13 +201,31 @@ const Card = memo(function Card({ id, engine, views }: { id: string; engine: Eng
       <div className="ac-card-body">
         {Body && (
           <Contained key={node.type}>
-            <Suspense fallback={null}><Body node={node} data={node.data} computed={node.computed} /></Suspense>
+            <CardContext value={context}>
+              <Suspense fallback={null}><Body node={node} data={node.data} computed={node.computed} readonly={locked || !editable} update={update} /></Suspense>
+            </CardContext>
           </Contained>
         )}
       </div>
     </div>
   );
 });
+
+/** Buttons for the zoom, to be placed among the children of `CanvasView`. */
+export function ZoomBar(): ReactNode {
+  const commands = useContext(EngineContext);
+  if (!commands) throw new Error("ZoomBar 只能放在 CanvasView 里");
+  const { engine } = commands;
+  const percent = useSyncExternalStore(engine.subscribeCamera, () => Math.round(engine.camera.zoom * 100), () => 100);
+  return (
+    <div className="ac-zoom" role="group" aria-label="缩放">
+      <button type="button" aria-label="缩小" onClick={() => commands.zoom(engine.camera.zoom / 1.25)}>−</button>
+      <button type="button" title="恢复 100%" onClick={() => commands.zoom(1)}>{percent}%</button>
+      <button type="button" aria-label="放大" onClick={() => commands.zoom(engine.camera.zoom * 1.25)}>+</button>
+      <button type="button" onClick={() => engine.fit()}>看全图</button>
+    </div>
+  );
+}
 
 /** Keeps an error in one card from taking the others down. */
 class Contained extends Component<{ children: ReactNode }, { message: string | undefined }> {

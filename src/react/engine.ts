@@ -1,14 +1,19 @@
 import type { NodeTypes } from "../core/nodes.ts";
 import type { CanvasDocument, Point, Rect, Size } from "../core/types.ts";
 import { boundsOf } from "../core/layout.ts";
-import { clampZoom, fitRect, originOnScreen, viewRect, zoomAt } from "./camera.ts";
+import { clampZoom, fitRect, originOnScreen, toCanvas, viewRect, zoomAt } from "./camera.ts";
 import type { Camera } from "./camera.ts";
+import { draftRect, liftedBy } from "./draft.ts";
+import type { Draft } from "./draft.ts";
 import { BatchSize, DEFAULT_FORMS, LATE, nextMode } from "./forms.ts";
 import type { FormOptions } from "./forms.ts";
+import { streamOf } from "./hit.ts";
+import type { Handles } from "./hit.ts";
 import { Painter } from "./painter.ts";
 import type { EdgeStyle, Frame } from "./painter.ts";
 import { buildScene, nodesInArea } from "./scene.ts";
 import type { Scene, SceneNode } from "./scene.ts";
+import type { DrawShape } from "./shape.ts";
 import { readTheme } from "./theme.ts";
 import type { Theme } from "./theme.ts";
 
@@ -19,6 +24,8 @@ export interface EngineOptions {
   commit(change: () => void): void;
   edgeStyles?: Readonly<Record<string, EdgeStyle>>;
   forms?: Partial<FormOptions>;
+  /** How nodes of a type are drawn if they are not cards. */
+  shapeOf?(type: string): DrawShape | undefined;
   onMeasure?(sizes: Record<string, Size>): void;
   onCamera?(camera: Camera): void;
 }
@@ -79,6 +86,21 @@ export class Engine {
   #moving = false;
   #movedAt = 0;
   #selected: readonly string[] = [];
+  #handles: Handles = {};
+  #hidden: ReadonlySet<string> = new Set();
+  #lit: ReadonlySet<string> = new Set();
+  #draft: Draft | undefined;
+  /** The draft goes once the document has this version, which contains its result. */
+  #draftUntil: number | undefined;
+  #lifted: ReadonlySet<string> = new Set();
+  /** Cards that lie elsewhere than React has put them. */
+  #shifted = new Set<string>();
+  readonly #cameraListeners = new Set<() => void>();
+  readonly #selectionListeners = new Set<() => void>();
+  /** Text in cards that nobody has submitted yet, by node and field. */
+  readonly typed = new Map<string, string>();
+  /** How far the content of cards was scrolled when they went away. */
+  readonly #scrolled = new Map<string, number[]>();
   #editing: string | undefined;
 
   /** Mounted cards, oldest first. New ones go to the end, so that no card changes its place in the DOM. */
@@ -104,7 +126,7 @@ export class Engine {
   constructor(options: EngineOptions) {
     this.#options = options;
     this.#forms = { ...DEFAULT_FORMS, ...options.forms };
-    this.#painter = new Painter(options.types, options.edgeStyles ?? {});
+    this.#painter = new Painter(options.types, options.edgeStyles ?? {}, options.shapeOf);
     this.#scene = buildScene(options.document, options.types);
   }
 
@@ -169,6 +191,44 @@ export class Engine {
     return this.#form;
   }
 
+  /** The size of the view in CSS pixels. */
+  get view(): Size {
+    return this.#view;
+  }
+
+  /** What is drawn, with the newest document. */
+  get scene(): Scene {
+    return this.#latestScene();
+  }
+
+  get selected(): readonly string[] {
+    return this.#selected;
+  }
+
+  get handles(): Handles {
+    return this.#handles;
+  }
+
+  get draft(): Draft | undefined {
+    return this.#draft;
+  }
+
+  /** The canvas point under a point of the view. */
+  toCanvas(at: Point): Point {
+    return toCanvas(this.#camera, at);
+  }
+
+  readonly subscribeSelection = (listener: () => void): (() => void) => {
+    this.#selectionListeners.add(listener);
+    return () => void this.#selectionListeners.delete(listener);
+  };
+
+  /** Called in every frame in which the camera has moved. */
+  readonly subscribeCamera = (listener: () => void): (() => void) => {
+    this.#cameraListeners.add(listener);
+    return () => void this.#cameraListeners.delete(listener);
+  };
+
   setCamera(camera: Camera): void {
     const next = { x: camera.x, y: camera.y, zoom: clampZoom(camera.zoom) };
     const old = this.#camera;
@@ -192,7 +252,7 @@ export class Engine {
   /** Shows the given objects, or everything. */
   fit(ids?: readonly string[]): void {
     const { nodes, boxes } = this.#latestScene();
-    const all = [...boxes.map((b) => ({ id: b.id, rect: { x: b.at.x, y: b.at.y, w: b.size.w, h: b.size.h } })), ...nodes.values()];
+    const all = [...boxes.values(), ...nodes.values()];
     const bounds = boundsOf(all.filter(({ id }) => !ids || ids.includes(id)).map(({ rect }) => rect));
     const { root } = this.#layers ?? {};
     const view = this.#view.w > 0 || !root ? this.#view : { w: root.clientWidth, h: root.clientHeight };
@@ -200,8 +260,50 @@ export class Engine {
   }
 
   select(ids: readonly string[]): void {
+    const old = this.#selected;
+    if (ids.length === old.length && ids.every((id, i) => id === old[i])) return;
     this.#selected = ids;
+    this.#light();
     this.#invalidate("overlay");
+    for (const listener of this.#selectionListeners) listener();
+  }
+
+  /** Which ports, corner and ends are offered to the pointer. */
+  offer(handles: Handles): void {
+    const old = this.#handles;
+    if (old.ports === handles.ports && old.corner === handles.corner && old.ends === handles.ends) return;
+    this.#handles = handles;
+    this.#invalidate("overlay");
+  }
+
+  /** Edges of these types are not drawn. */
+  hideEdges(types: readonly string[]): void {
+    if (types.length === this.#hidden.size && types.every((type) => this.#hidden.has(type))) return;
+    this.#hidden = new Set(types);
+    this.#nextDocument ??= this.#scene.document;
+    this.#request();
+  }
+
+  /** Shows a gesture that has not been written yet. */
+  setDraft(draft: Draft | undefined): void {
+    this.#draft = draft;
+    this.#draftUntil = undefined;
+    this.#invalidate("overlay");
+  }
+
+  /** Keeps the draft until the document shown has caught up, so that nothing jumps back in between. */
+  releaseDraft(version: number): void {
+    if (!this.#draft) return;
+    this.#draftUntil = version;
+    this.#invalidate("overlay");
+  }
+
+  /** Lights the edges around what is selected. The lowest canvas is painted anew only if that differs. */
+  #light(): void {
+    const lit = this.#selected.length > 0 ? streamOf(this.#scene, this.#selected) : new Set<string>();
+    if (sameSet(lit, this.#lit)) return;
+    this.#lit = lit;
+    this.#invalidate("base");
   }
 
   refreshTheme(): void {
@@ -238,7 +340,12 @@ export class Engine {
     this.#elements.set(id, element);
     if (this.#waiting.has(id)) element.setAttribute("data-waiting", "");
     this.#sizes?.observe(element);
+    const scrolled = this.#scrolled.get(id);
+    if (scrolled) scrollers(element).forEach((part, i) => { part.scrollTop = scrolled[i] ?? 0; });
     return () => {
+      const now = scrollers(element).map((part) => part.scrollTop);
+      if (now.some((top) => top > 0)) this.#scrolled.set(id, now);
+      else this.#scrolled.delete(id);
       this.#elements.delete(id);
       this.#sizes?.unobserve(element);
     };
@@ -284,7 +391,14 @@ export class Engine {
       this.#form = form;
       this.#dirty.base = true;
     }
+    if (this.#draft && this.#draftUntil !== undefined && this.#scene.document.version >= this.#draftUntil) this.#draft = this.#draftUntil = undefined;
+    if (this.#draft || this.#lifted.size > 0) {
+      const lifted = liftedBy(this.#scene, this.#draft);
+      if (!sameSet(lifted, this.#lifted)) this.#dirty.base = true;
+      this.#lifted = lifted;
+    }
     const more = this.#updateCards(changed, interval);
+    this.#shiftCards();
     if (this.#dirty.size || (!this.#moving && this.#camera !== this.#painted) || !this.#covered()) this.#dirty.base = true;
     if (this.#dirty.base) this.#painted = this.#camera;
     this.#place(layers);
@@ -295,21 +409,25 @@ export class Engine {
       camera: { x: painted.x - SPARE / painted.zoom, y: painted.y - SPARE / painted.zoom, zoom: painted.zoom },
       view: { w: this.#view.w + 2 * SPARE, h: this.#view.h + 2 * SPARE },
       dpr: this.#dpr, theme: (this.#theme ??= readTheme(layers.root)), moving: this.#moving, form: this.#form,
+      shownAsCard: (id) => this.showsCard(id), lit: this.#lit, lifted: this.#lifted,
     };
     if (this.#dirty.base) {
       this.stats.basePaints++;
-      this.#painter.base(contexts.base, this.#scene, frame, (id) => this.showsCard(id));
+      this.#painter.base(contexts.base, this.#scene, frame);
     } else if (this.#patch.length > 0) {
       this.stats.basePaints++;
-      this.#painter.base(contexts.base, this.#scene, frame, (id) => this.showsCard(id), this.#patch);
+      this.#painter.base(contexts.base, this.#scene, frame, this.#patch);
     }
     this.#patch = [];
     if (this.#dirty.base || this.#dirty.overlay) {
       this.stats.overlayPaints++;
       // An empty layer over everything still costs the graphics chip something in every frame.
-      layers.overlay.style.display = this.#selected.length > 0 ? "" : "none";
-      this.#painter.overlay(contexts.overlay, this.#scene, frame, this.#selected);
+      const marks = { ports: undefined, corner: undefined, ends: undefined, ...this.#handles, selected: this.#selected, draft: this.#draft };
+      const shown = this.#selected.length > 0 || marks.ports !== undefined || this.#draft !== undefined;
+      layers.overlay.style.display = shown ? "" : "none";
+      if (shown) this.#painter.overlay(contexts.overlay, this.#scene, frame, marks);
     }
+    if (this.#dirty.camera || this.#dirty.size) for (const listener of this.#cameraListeners) listener();
     this.#dirty = { size: false, base: false, overlay: false, camera: false };
     if (more || this.#fresh.size > 0 || (!this.#moving && this.#dull.size > 0)) this.#request();
     else this.#lastFrame = 0;
@@ -391,7 +509,7 @@ export class Engine {
   }
 
   #latestScene(): Scene {
-    return this.#nextDocument ? buildScene(this.#nextDocument, this.#options.types, this.#scene) : this.#scene;
+    return this.#nextDocument ? buildScene(this.#nextDocument, this.#options.types, this.#scene, this.#hidden) : this.#scene;
   }
 
   /** Brings in a new document. Returns the mounted cards that look different now. */
@@ -401,6 +519,10 @@ export class Engine {
     this.#scene = this.#latestScene();
     this.#nextDocument = undefined;
     this.#dirty.base = this.#dirty.overlay = true;
+    const { nodes, boxes, document } = this.#scene;
+    const left = this.#selected.filter((id) => nodes.has(id) || boxes.has(id) || Object.hasOwn(document.edges, id));
+    if (left.length < this.#selected.length) this.select(left);
+    else this.#light();
     return this.#cards.filter((id) => this.#scene.nodes.get(id) !== old.nodes.get(id));
   }
 
@@ -409,11 +531,17 @@ export class Engine {
     return this.#mounted.has(id) && !this.#waiting.has(id) && (this.#form === "full" || id === this.#editing);
   }
 
+  /** Whether the node is always drawn on the canvas and has no card. */
+  isShape(id: string): boolean {
+    const type = this.#scene.nodes.get(id)?.node.type;
+    return type !== undefined && this.#options.shapeOf?.(type) !== undefined;
+  }
+
   /** Mounts and unmounts a few cards. Returns whether there is more to do. */
   #updateCards(changed: string[], interval: number): boolean {
     const { nodes } = this.#scene;
     const near = this.#view.w > 0 && this.#form === "full"
-      ? nodesInArea(this.#scene, viewRect(this.#camera, this.#view, MOUNT_MARGIN)).map(({ id }) => id) : [];
+      ? nodesInArea(this.#scene, viewRect(this.#camera, this.#view, MOUNT_MARGIN)).filter(({ id }) => !this.isShape(id)).map(({ id }) => id) : [];
     const missing = this.#moving ? [] : near.filter((id) => !this.#mounted.has(id));
     // The browser's own work for new cards shows only as a late next frame. Then it gets one to catch up.
     this.#resting = interval > LATE && !this.#resting;
@@ -464,6 +592,41 @@ export class Engine {
     this.#waiting.clear();
   }
 
+  /**
+   * Moves the cards that a gesture holds. React knows nothing of it, and need not work for it.
+   *
+   * By `left` and `top`, not by a transform: when that changes on a card with a dropdown (`select`) in
+   * it, Chrome lays the card out and draws it anew, in every frame.
+   */
+  #shiftCards(): void {
+    const held = [...this.#lifted].filter((id) => this.#elements.has(id) && this.showsCard(id));
+    for (const id of this.#shifted) {
+      const [card, item] = [this.#elements.get(id), this.#scene.nodes.get(id)];
+      if (!card || held.includes(id)) continue;
+      card.style.zIndex = "";
+      this.#refresh(card); // in its new place it is drawn anew, and should be so for the present zoom
+      if (item) {
+        card.style.left = `${item.rect.x}px`;
+        card.style.top = `${item.rect.y}px`;
+        card.style.width = `${item.rect.w}px`;
+        card.style.height = item.node.size ? `${item.rect.h}px` : "";
+        card.toggleAttribute("data-sized", item.node.size !== undefined);
+      }
+    }
+    for (const id of held) {
+      const card = this.#elements.get(id) as HTMLElement;
+      const rect = draftRect(this.#scene, this.#draft, id) as Rect;
+      card.style.left = `${rect.x}px`;
+      card.style.top = `${rect.y}px`;
+      card.style.zIndex = "1";
+      if (this.#draft?.resize?.id !== id) continue;
+      card.style.width = `${rect.w}px`;
+      card.style.height = `${rect.h}px`;
+      card.setAttribute("data-sized", "");
+    }
+    this.#shifted = new Set(held);
+  }
+
   // --- editing and measuring --------------------------------------------------------------
 
   #focus(target: EventTarget | null): void {
@@ -482,7 +645,7 @@ export class Engine {
       const node = this.#scene.nodes.get(id)?.node;
       const size = borderBoxSize[0];
       // A hidden card has no size, and a card sized by hand says nothing about its content.
-      if (!node || !size || node.size || size.blockSize === 0) continue;
+      if (!node || !size || node.size || size.blockSize === 0 || this.#lifted.has(id)) continue;
       const [w, h] = [Math.round(size.inlineSize), Math.round(size.blockSize)];
       if (node.measured?.w === w && node.measured.h === h) delete this.#measured[id];
       else this.#measured[id] = { w, h };
@@ -496,6 +659,15 @@ export class Engine {
     this.#measured = {};
     this.#options.onMeasure?.(sizes);
   }
+}
+
+/** The parts of a card whose scroll position is kept. */
+const scrollers = (card: HTMLElement): HTMLElement[] => [...card.querySelectorAll<HTMLElement>(".ac-card-body, [data-keep-scroll]")];
+
+function sameSet(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
+  if (a.size !== b.size) return false;
+  for (const item of a) if (!b.has(item)) return false;
+  return true;
 }
 
 /** Two-dimensional on purpose: with translate3d Chrome draws all cards anew in every frame of a gesture. */

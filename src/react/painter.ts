@@ -1,10 +1,15 @@
 import { overlaps } from "../core/layout.ts";
 import type { NodeTypes } from "../core/nodes.ts";
 import type { Rect } from "../core/types.ts";
+import { draftRect } from "./draft.ts";
+import type { Draft } from "./draft.ts";
+import { CORNER, PORT_SIZE, ports } from "./hit.ts";
 import { originOnScreen, viewRect } from "./camera.ts";
 import type { Camera } from "./camera.ts";
-import { BIG_TITLE, BODY, LINE, SUMMARY_PAD, TITLE, cut, summaryText } from "./scene.ts";
-import type { Scene, SceneEdge, SceneNode, SummaryText } from "./scene.ts";
+import { BIG_TITLE, BODY, LINE, SUMMARY_PAD, TITLE, cut, rectOf, route, summaryText } from "./scene.ts";
+import type { Scene, SceneBox, SceneEdge, SceneNode, SummaryText } from "./scene.ts";
+import { paintShape, recordShape } from "./shape.ts";
+import type { DrawShape, Mark } from "./shape.ts";
 import type { Theme } from "./theme.ts";
 
 export interface EdgeStyle {
@@ -23,6 +28,23 @@ export interface Frame {
   /** Gestures get solid lines. */
   moving: boolean;
   form: "full" | "summary";
+  shownAsCard(id: string): boolean;
+  /** Edges to stand out: what leads to the selected objects and away from them. */
+  lit: ReadonlySet<string>;
+  /** What a gesture moves at the moment. The lowest canvas leaves it out, the highest draws it. */
+  lifted: ReadonlySet<string>;
+}
+
+/** What the highest canvas shows. */
+export interface Marks {
+  selected: readonly string[];
+  /** Whose ports for new edges are shown. */
+  ports: string | undefined;
+  /** Whose corner for changing the size is shown. */
+  corner: string | undefined;
+  /** The edge whose ends can be moved. */
+  ends: string | undefined;
+  draft: Draft | undefined;
 }
 
 /**
@@ -38,13 +60,16 @@ export class Painter {
   // Cut texts stay valid as long as the scene entry does.
   readonly #small = new WeakMap<SceneNode, SummaryText>();
   readonly #big = new WeakMap<SceneNode, SummaryText>();
+  readonly #shapes = new WeakMap<SceneNode, { draw: DrawShape; w: number; h: number; marks: Mark[] }>();
+  readonly #shapeOf: (type: string) => DrawShape | undefined;
 
-  constructor(types: NodeTypes, edgeStyles: Readonly<Record<string, EdgeStyle>>) {
+  constructor(types: NodeTypes, edgeStyles: Readonly<Record<string, EdgeStyle>>, shapeOf: (type: string) => DrawShape | undefined = () => undefined) {
     this.#types = types;
+    this.#shapeOf = shapeOf;
     this.#edgeStyles = edgeStyles;
   }
 
-  base(ctx: CanvasRenderingContext2D, scene: Scene, frame: Frame, shownAsCard: (id: string) => boolean, only?: readonly Rect[]): void {
+  base(ctx: CanvasRenderingContext2D, scene: Scene, frame: Frame, only?: readonly Rect[]): void {
     const { camera, view, dpr } = frame;
     const start = originOnScreen(camera, dpr);
     const scale = camera.zoom * dpr;
@@ -56,41 +81,101 @@ export class Painter {
         ctx.beginPath();
         ctx.rect(area.x, area.y, area.w, area.h);
         ctx.clip();
-        this.#layers(ctx, scene, area, frame, shownAsCard);
+        this.#layers(ctx, scene, area, frame);
         ctx.restore();
       }
       return;
     }
-    this.#layers(ctx, scene, viewRect(camera, view, 4), frame, shownAsCard);
+    this.#layers(ctx, scene, viewRect(camera, view, 4), frame);
   }
 
-  #layers(ctx: CanvasRenderingContext2D, scene: Scene, area: Rect, frame: Frame, shownAsCard: (id: string) => boolean): void {
+  #layers(ctx: CanvasRenderingContext2D, scene: Scene, area: Rect, frame: Frame): void {
+    const { lifted } = frame;
     ctx.fillStyle = frame.theme.background;
     ctx.fillRect(area.x, area.y, area.w, area.h);
     this.#grid(ctx, area, frame);
-    this.#boxes(ctx, scene, area, frame);
-    this.#edges(ctx, scene, area, frame);
-    this.#summaries(ctx, scene, area, frame, shownAsCard);
+    this.#boxes(ctx, [...scene.boxes.values()].filter(({ id, rect }) => !lifted.has(id) && overlaps(rect, area)), frame, true);
+    this.#edges(ctx, scene.edges.filter(({ edge, bounds }) => !lifted.has(edge.id) && overlaps(bounds, area)), area, frame);
+    const seen = [...scene.nodes.values()].filter(({ id, rect }) => overlaps(rect, area) && !lifted.has(id) && !frame.shownAsCard(id));
+    this.#nodes(ctx, seen.map((item) => [item, item.rect]), frame);
   }
 
-  /** Marks on top of everything. */
-  overlay(ctx: CanvasRenderingContext2D, scene: Scene, frame: Frame, selected: readonly string[]): void {
-    const { camera, dpr, theme } = frame;
+  /** Marks on top of everything, and what a gesture moves. */
+  overlay(ctx: CanvasRenderingContext2D, scene: Scene, frame: Frame, marks: Marks): void {
+    const { camera, dpr, theme, view, lifted } = frame;
+    const { draft, selected } = marks;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
-    if (selected.length === 0) return;
     const start = originOnScreen(camera, dpr);
     const scale = camera.zoom * dpr;
     ctx.setTransform(scale, 0, 0, scale, start.x * dpr, start.y * dpr);
+    const px = 1 / camera.zoom;
+    const area = viewRect(camera, view, 4);
+    const now = (id: string) => draftRect(scene, draft, id) ?? rectOf(scene, id);
+
+    if (lifted.size > 0) {
+      const boxes = [...scene.boxes.values()].filter(({ id }) => lifted.has(id)).map((item) => ({ ...item, rect: now(item.id) as Rect }));
+      this.#boxes(ctx, boxes, frame, false);
+      const edges: SceneEdge[] = [];
+      for (const item of scene.edges) {
+        if (!lifted.has(item.edge.id) || item.edge.id === draft?.without) continue;
+        const [from, to] = [now(item.from), now(item.to)];
+        if (from && to) edges.push({ ...item, ...route(from, to) });
+      }
+      this.#edges(ctx, edges.filter(({ bounds }) => overlaps(bounds, area)), area, { ...frame, moving: true });
+      const nodes = [...scene.nodes.values()].filter(({ id }) => lifted.has(id) && !frame.shownAsCard(id)).map((item) => [item, now(item.id) as Rect] as const);
+      this.#nodes(ctx, nodes.filter(([, rect]) => overlaps(rect, area)), frame);
+    }
+
     ctx.strokeStyle = theme.accent;
-    ctx.lineWidth = 2 / camera.zoom;
-    for (const id of selected) {
-      const box = scene.boxes.find((b) => b.id === id);
-      const r = box ? { x: box.at.x, y: box.at.y, w: box.size.w, h: box.size.h } : scene.nodes.get(id)?.rect;
-      if (!r) continue;
+    ctx.fillStyle = theme.card;
+    const outline = (rect: Rect, width: number) => {
+      ctx.lineWidth = width * px;
       ctx.beginPath();
-      ctx.roundRect(r.x, r.y, r.w, r.h, 8);
+      ctx.roundRect(rect.x, rect.y, rect.w, rect.h, 8);
       ctx.stroke();
+    };
+    for (const id of selected) {
+      const rect = now(id);
+      if (rect) outline(rect, 2);
+    }
+    const target = draft?.target === undefined ? undefined : now(draft.target);
+    if (target) outline(target, 4);
+    if (draft?.line) {
+      const { curve } = route(draft.line.from, draft.line.to);
+      ctx.lineWidth = 2 * px;
+      lines(ctx, curve, area, 2 * px, scale, false);
+    }
+    if (draft?.marquee) {
+      const { x, y, w, h } = draft.marquee;
+      ctx.lineWidth = px;
+      ctx.globalAlpha = 0.12;
+      ctx.fillStyle = theme.accent;
+      ctx.fillRect(x, y, w, h);
+      ctx.globalAlpha = 1;
+      ctx.strokeRect(x, y, w, h);
+    }
+    if (draft) return;
+    const dot = (x: number, y: number, size: number) => {
+      ctx.beginPath();
+      ctx.roundRect(x - size * px, y - size * px, 2 * size * px, 2 * size * px, size * px);
+      ctx.fill();
+      ctx.stroke();
+    };
+    ctx.lineWidth = 1.5 * px;
+    ctx.fillStyle = theme.card;
+    const open = marks.ports === undefined ? undefined : now(marks.ports);
+    if (open) for (const [, at] of ports(open, px)) dot(at.x, at.y, PORT_SIZE);
+    const line = marks.ends === undefined ? undefined : scene.edges.find(({ edge }) => edge.id === marks.ends);
+    if (line && line.ids.length === 1) {
+      dot(line.curve[0], line.curve[1], PORT_SIZE);
+      dot(line.curve[6], line.curve[7], PORT_SIZE);
+    }
+    const sized = marks.corner === undefined ? undefined : now(marks.corner);
+    if (sized) {
+      const [x, y] = [sized.x + sized.w - CORNER * px, sized.y + sized.h - CORNER * px];
+      ctx.fillRect(x, y, 2 * CORNER * px, 2 * CORNER * px);
+      ctx.strokeRect(x, y, 2 * CORNER * px, 2 * CORNER * px);
     }
   }
 
@@ -103,15 +188,15 @@ export class Painter {
     for (let y = Math.ceil(area.y / step) * step; y <= area.y + area.h; y += step) ctx.fillRect(area.x, y - width / 2, area.w, width);
   }
 
-  #boxes(ctx: CanvasRenderingContext2D, scene: Scene, area: Rect, { camera, theme }: Frame): void {
-    const seen = scene.boxes.filter(({ at, size }) => overlaps({ x: at.x, y: at.y, w: size.w, h: size.h }, area));
+  /** `filled`: not for a box being moved, which is drawn above the cards and would veil them. */
+  #boxes(ctx: CanvasRenderingContext2D, seen: readonly SceneBox[], { camera, theme }: Frame, filled: boolean): void {
     ctx.fillStyle = theme.box;
     ctx.strokeStyle = theme.boxBorder;
     ctx.lineWidth = Math.max(1, 1 / camera.zoom);
-    for (const { at, size } of seen) {
+    for (const { rect: r } of seen) {
       ctx.beginPath();
-      ctx.roundRect(at.x, at.y, size.w, size.h, 12);
-      ctx.fill();
+      ctx.roundRect(r.x, r.y, r.w, r.h, 12);
+      if (filled) ctx.fill();
       ctx.stroke();
     }
     // Titles keep a readable size as long as they fit above the first card.
@@ -120,22 +205,27 @@ export class Painter {
     ctx.fillStyle = theme.text;
     ctx.font = `600 ${type}px ${theme.font}`;
     ctx.textBaseline = "middle";
-    for (const { at, size, title } of seen) ctx.fillText(cut(title, (size.w - 48) * (14 / type)), at.x + 24, at.y + 29);
+    for (const { rect: r, box } of seen) ctx.fillText(cut(box.title, (r.w - 48) * (14 / type)), r.x + 24, r.y + 29);
+    ctx.fillStyle = theme.muted;
+    ctx.font = `${Math.min(type, 20)}px ${theme.font}`;
+    for (const { rect: r, box, count } of seen) if (box.collapsed) ctx.fillText(`已收起，${count} 个节点`, r.x + 24, r.y + 59);
   }
 
-  #edges(ctx: CanvasRenderingContext2D, scene: Scene, area: Rect, { camera, dpr, theme, moving, form }: Frame): void {
-    const byType = new Map<string, SceneEdge[]>();
-    for (const item of scene.edges) {
-      if (!overlaps(item.bounds, area)) continue;
-      const list = byType.get(item.edge.type);
+  #edges(ctx: CanvasRenderingContext2D, seen: readonly SceneEdge[], area: Rect, { camera, dpr, theme, moving, form, lit }: Frame): void {
+    const byStyle = new Map<string, SceneEdge[]>();
+    for (const item of seen) {
+      const key = `${lit.has(item.edge.id) ? "lit" : "plain"} ${item.edge.type}`;
+      const list = byStyle.get(key);
       if (list) list.push(item);
-      else byType.set(item.edge.type, [item]);
+      else byStyle.set(key, [item]);
     }
-    for (const [type, items] of byType) {
+    // Lit ones last, above the others.
+    for (const [key, items] of [...byStyle].sort(([a], [b]) => Number(a.startsWith("lit")) - Number(b.startsWith("lit")))) {
+      const [bright, type] = [key.startsWith("lit"), (items[0] as SceneEdge).edge.type];
       const style = Object.hasOwn(this.#edgeStyles, type) ? (this.#edgeStyles[type] as EdgeStyle) : {};
-      const width = Math.max(style.width ?? 1.5, 1 / camera.zoom);
+      const width = Math.max(style.width ?? 1.5, 1 / camera.zoom) * (bright ? 1.6 : 1);
       const head = Math.max(8, 5 / camera.zoom);
-      ctx.strokeStyle = ctx.fillStyle = style.color ?? theme.edge;
+      ctx.strokeStyle = ctx.fillStyle = bright ? theme.accent : (style.color ?? theme.edge);
       ctx.lineWidth = width;
       const dashed = style.dashed === true && !moving && form === "full";
       const scale = camera.zoom * dpr;
@@ -168,27 +258,43 @@ export class Painter {
     ctx.lineWidth = 4;
     ctx.strokeStyle = theme.background;
     ctx.fillStyle = theme.muted;
-    for (const items of byType.values()) {
-      for (const { edge, curve: c } of items) {
-        if (edge.label === "") continue;
-        const x = (c[0] + 3 * c[2] + 3 * c[4] + c[6]) / 8;
-        const y = (c[1] + 3 * c[3] + 3 * c[5] + c[7]) / 8;
-        const label = cut(edge.label, 180);
-        ctx.strokeText(label, x, y);
-        ctx.fillText(label, x, y);
-      }
+    for (const { label, curve: c } of seen) {
+      if (label === "") continue;
+      const x = (c[0] + 3 * c[2] + 3 * c[4] + c[6]) / 8;
+      const y = (c[1] + 3 * c[3] + 3 * c[5] + c[7]) / 8;
+      const text = cut(label, 180);
+      ctx.strokeText(text, x, y);
+      ctx.fillText(text, x, y);
     }
     ctx.textAlign = "start";
   }
 
-  #summaries(ctx: CanvasRenderingContext2D, scene: Scene, area: Rect, { camera, theme }: Frame, shownAsCard: (id: string) => boolean): void {
-    const seen: SceneNode[] = [];
-    for (const item of scene.nodes.values()) if (overlaps(item.rect, area) && !shownAsCard(item.id)) seen.push(item);
+  /** Nodes that are not on screen as cards: those with a shape of their own, and summaries. */
+  #nodes(ctx: CanvasRenderingContext2D, seen: readonly (readonly [SceneNode, Rect])[], frame: Frame): void {
+    const plain: (readonly [SceneNode, Rect])[] = [];
+    for (const entry of seen) {
+      const [item, rect] = entry;
+      const draw = this.#shapeOf(item.node.type);
+      if (!draw) {
+        plain.push(entry);
+        continue;
+      }
+      let known = this.#shapes.get(item);
+      if (known?.draw !== draw || known.w !== rect.w || known.h !== rect.h) {
+        known = { draw, w: rect.w, h: rect.h, marks: recordShape(draw, item.node, rect.w, rect.h) };
+        this.#shapes.set(item, known);
+      }
+      paintShape(ctx, known.marks, rect, frame.theme, frame.camera.zoom);
+    }
+    this.#summaries(ctx, plain, frame);
+  }
+
+  #summaries(ctx: CanvasRenderingContext2D, seen: readonly (readonly [SceneNode, Rect])[], { camera, theme }: Frame): void {
     if (seen.length === 0) return;
     ctx.fillStyle = theme.card;
     ctx.strokeStyle = theme.cardBorder;
     ctx.lineWidth = Math.max(1, 0.75 / camera.zoom);
-    for (const { rect: r } of seen) {
+    for (const [, r] of seen) {
       ctx.beginPath();
       ctx.roundRect(r.x, r.y, r.w, r.h, 8);
       ctx.fill();
@@ -198,7 +304,7 @@ export class Painter {
     const big = camera.zoom < 0.4;
     if ((big ? BIG_TITLE : BODY) * camera.zoom < 4) return; // too small to read, so not worth drawing
     const cache = big ? this.#big : this.#small;
-    const texts = seen.map((item) => {
+    const texts = seen.map(([item]) => {
       let text = cache.get(item);
       if (!text) cache.set(item, (text = summaryText(item, this.#types, big)));
       return text;
@@ -207,11 +313,11 @@ export class Painter {
     const size = big ? BIG_TITLE : TITLE;
     ctx.fillStyle = theme.text;
     ctx.font = `600 ${size}px ${theme.font}`;
-    seen.forEach(({ rect: r }, i) => ctx.fillText((texts[i] as SummaryText).title, r.x + SUMMARY_PAD, r.y + (big ? Math.min(r.h / 2, 32) : 20)));
+    seen.forEach(([, r], i) => ctx.fillText((texts[i] as SummaryText).title, r.x + SUMMARY_PAD, r.y + (big ? Math.min(r.h / 2, 32) : 20)));
     if (big) return;
     ctx.fillStyle = theme.muted;
     ctx.font = `${BODY}px ${theme.font}`;
-    seen.forEach(({ rect: r }, i) => {
+    seen.forEach(([, r], i) => {
       const { lines, status } = texts[i] as SummaryText;
       lines.forEach((line, row) => ctx.fillText(line, r.x + SUMMARY_PAD, r.y + 44 + row * LINE));
       if (status !== undefined && r.h > 60 + lines.length * LINE) {

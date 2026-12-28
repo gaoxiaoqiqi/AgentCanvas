@@ -41,6 +41,8 @@ export interface MemorySource extends CanvasSource {
   snapshot(): { document: CanvasDocument; changes: readonly Change[] };
   /** Supplies values worked out elsewhere; null clears them. Not a change of content. */
   setComputed(values: Record<string, JsonObject | null>): void;
+  /** Calls `listener` whenever there is another document. Returns how to stop. */
+  subscribe(listener: () => void): () => void;
 }
 
 /** The library's own document: kept in memory, saved by the host from `snapshot()`. */
@@ -49,6 +51,12 @@ export function createMemorySource(start: { document: CanvasDocument; changes?: 
   let document = start.document;
   const changes = [...(start.changes ?? [])];
   const requests = new Map<string, Change>();
+  const listeners = new Set<() => void>();
+  const replace = (next: CanvasDocument) => {
+    if (next === document) return;
+    document = next;
+    for (const listener of [...listeners]) listener();
+  };
   const remember = (change: Change) => {
     if (change.requestId !== undefined) requests.set(`${actorKey(change.actor)} ${change.requestId}`, change);
   };
@@ -68,18 +76,23 @@ export function createMemorySource(start: { document: CanvasDocument; changes?: 
     execute: {
       commit({ change, expectedVersion }) {
         if (document.version !== expectedVersion) return { ok: false, stale: true };
-        document = { ...applyEdits(document, change.edits), version: change.version };
+        const next = { ...applyEdits(document, change.edits), version: change.version };
         changes.push(change);
         remember(change);
+        replace(next);
         return { ok: true };
       },
       measure(sizes) {
-        document = withMeasured(document, sizes);
+        replace(withMeasured(document, sizes));
       },
     },
     snapshot: () => ({ document, changes: [...changes] }),
     setComputed(values) {
-      document = withComputed(document, values);
+      replace(withComputed(document, values));
+    },
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => void listeners.delete(listener);
     },
   };
 }

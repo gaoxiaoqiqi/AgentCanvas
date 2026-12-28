@@ -1,5 +1,10 @@
-export { CanvasView, registerView } from "./CanvasView.tsx";
-export type { BodyProps, CanvasHandle, CanvasViewProps, NodeView } from "./CanvasView.tsx";
+export { CanvasView, ZoomBar, registerView } from "./CanvasView.tsx";
+export type { BodyProps, CanvasHandle, CanvasViewProps, NodeUpdate, NodeView } from "./CanvasView.tsx";
 export type { Camera } from "./camera.ts";
+export type { Commands, Feature } from "./commands.ts";
+export { useField } from "./field.ts";
+export type { Field } from "./field.ts";
 export type { FormOptions } from "./forms.ts";
+export type { MenuContext, MenuItem } from "./menu.ts";
 export type { EdgeStyle } from "./painter.ts";
+export type { DrawShape, ShapeColor, ShapeInfo, ShapePen } from "./shape.ts";

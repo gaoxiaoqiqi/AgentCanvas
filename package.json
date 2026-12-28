@@ -30,7 +30,8 @@
     "build": "npm run clean && tsc -p tsconfig.react.json && tsc -p tsconfig.build.json",
     "typecheck": "tsc -p tsconfig.build.json --noEmit && tsc -p tsconfig.react.json --noEmit && tsc -p tsconfig.json",
     "test": "node --test --test-concurrency=3 \"test/*.test.ts\"",
-    "test:browser": "node --test test/browser/view.test.mjs",
+    "test:browser": "node --test --test-concurrency=1 \"test/browser/*.test.mjs\"",
+    "example": "node examples/serve.mjs",
     "test:pack": "node scripts/pack-check.mjs",
     "bench": "node bench/core.ts",
     "bench:render": "node bench/render/run.mjs"

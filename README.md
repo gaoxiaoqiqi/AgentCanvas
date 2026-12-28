@@ -6,13 +6,15 @@ their own steps without losing the other's work.
 
 **Status: early.** `core` is complete for a first version: documents, operations, placement, reading,
 checks, conflicts, undo and revert. It is plain TypeScript, runs in Node without a browser, and has no
-runtime dependencies. `react` can show a canvas, pan and zoom it; selecting, dragging and connecting
-are still missing. Tool definitions for agents (`agent`) are planned. The package is not published yet,
-and interfaces may still change.
+runtime dependencies. `react` shows a canvas and lets people edit it: select, drag, resize,
+connect, group in boxes, copy, undo. Seeing what the other side is doing (`C-1` to `C-8` in the
+requirements) and tool definitions for agents (`agent`) are still missing. The package is not
+published yet, and interfaces may still change.
 
 - [Requirements](docs/requirements.md) (Chinese)
 - [`core` interfaces](docs/core-design.md) (Chinese)
 - [Rendering](docs/render-design.md) (Chinese)
+- [Using and extending the view](docs/edit-design.md) (Chinese)
 
 Messages and texts for agents are currently in Chinese; error codes and structured fields do not
 depend on the language.
@@ -61,6 +63,7 @@ Needs Node 22.18 or later, which runs the TypeScript tests directly.
 
 ```sh
 npm install
+npm run example     # a small plan to try out, at http://127.0.0.1:5180/
 npm run typecheck
 npm test
 npm run test:browser # needs an installed Chrome
