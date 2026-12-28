@@ -403,12 +403,35 @@ test("读屏列表：说出每个对象，选中的有标记，Tab 能走到", a
   assert.deepEqual(list, { options: ["盒子：盒子", "卡片：一，在“盒子”里", "卡片：二，在“盒子”里", "卡片：三"], active: "卡片：一，在“盒子”里", selected: "true", focus: true });
 });
 
+/** What the lower canvas shows at a point of the view. */
+const color = (x, y) => run(([left, top]) => {
+  const c = document.querySelector("canvas");
+  const at = c.getBoundingClientRect();
+  return [...c.getContext("2d").getImageData(left - at.x, top - at.y, 1, 1).data.slice(0, 3)];
+}, [x, y]);
+
+test("使用方给的底色：卡片和摘要一样，内容变了跟着变", async () => {
+  await run(() => window.e.open({ theme: "light", extra: [{ op: "updateNode", id: "k3", data: { text: "红" } }] }));
+  const card = () => page.locator('.ac-card[data-node-id="k3"]').evaluate((element) => {
+    const c = new OffscreenCanvas(1, 1).getContext("2d");
+    c.fillStyle = getComputedStyle(element).backgroundColor;
+    c.fillRect(0, 0, 1, 1);
+    return [...c.getImageData(0, 0, 1, 1).data.slice(0, 3)];
+  });
+  const [red, green, blue] = await card();
+  assert.ok(red === 255 && Math.abs(green - 214) <= 2 && Math.abs(blue - 214) <= 2, `lightly red, ${[red, green, blue]}`);
+  const zoom = (to) => run(async (z) => { const { handle, still } = window.e; handle.setCamera({ x: 0, y: 0, zoom: z }); await still(); }, to);
+  await zoom(0.4);
+  const small = await color(940 * 0.4, 280 * 0.4);
+  assert.ok(small[0] === 255 && Math.abs(small[1] - green) <= 2 && Math.abs(small[2] - blue) <= 2, `the same in the summary, ${small}`);
+  await run(() => window.e.agent([{ op: "updateNode", id: "k3", data: { text: "白" } }]));
+  await still();
+  assert.deepEqual(await color(940 * 0.4, 280 * 0.4), [255, 255, 255]);
+  await zoom(1);
+  assert.deepEqual(await card(), [255, 255, 255]);
+});
+
 test("特殊图形：画在画布上，没有卡片；照样能拖、改大小、改名、连线；一个出错不影响别的", async () => {
-  const color = (x, y) => run(([left, top]) => {
-    const c = document.querySelector("canvas");
-    const at = c.getBoundingClientRect();
-    return [...c.getContext("2d").getImageData(left - at.x, top - at.y, 1, 1).data.slice(0, 3)];
-  }, [x, y]);
   await run(() => window.e.open({ extra: [{ op: "addNode", type: "gate", id: "g", title: "去吗", position: { x: 760, y: 400 }, size: { w: 160, h: 100 } }] }));
   assert.equal(await page.locator('.ac-card[data-node-id="g"]').count(), 0);
   assert.deepEqual(await color(800, 450), [255, 0, 0]);
@@ -477,6 +500,20 @@ test("工具栏：点一下添加到视野里的空处；选中盒子就加进�
   assert.equal(Object.values((await doc()).nodes).find((n) => n.type === "gate").at.box, "b");
 });
 
+test("工具栏：类型多时放进分组菜单；使用方的命令能带着内容新建节点", async () => {
+  await run(() => window.e.open({ bar: { types: ["card"], more: [{ title: "文字", types: ["card", "missing"] }, { title: "决定", types: ["gate"] }] } }));
+  assert.deepEqual([await tool("添加卡片").count(), await tool("添加判断").count()], [1, 0]);
+  await use("更多节点");
+  assert.deepEqual(await page.locator(".ac-menu > *").allTextContents(), ["文字", "卡片", "决定", "判断"]);
+  await page.keyboard.press("ArrowDown");
+  await press("Enter");
+  const [made, ...others] = Object.values((await doc()).nodes).filter(({ id }) => !["k1", "k2", "k3"].includes(id));
+  assert.deepEqual([made.type, others], ["gate", []], "arrow keys pass over the headings");
+  const [id] = await run(() => window.e.handle.commands.createNode("card", { x: 300, y: 320 }, undefined, { title: "拖进来的", data: { text: "内容" } }));
+  const { title, data, at } = (await doc()).nodes[id];
+  assert.deepEqual([title, data, at.box], ["拖进来的", { text: "内容" }, "b"]);
+});
+
 test("工具栏：把节点拖到画布上，放在哪就在哪；Esc 和放回工具栏都不添加", async () => {
   await run(() => window.e.open({ bar: true }));
   const from = await middle(tool("添加判断"));
@@ -514,8 +551,11 @@ test("工具栏：切换布局后看全图，可以撤销；再点一次按钮�
   await use("布局");
   await choose("网格");
   assert.notDeepEqual(await place("k3"), three);
-  await use("撤销");
-  await use("撤销");
+  await use("布局");
+  await choose("思维导图");
+  const [left, right] = [await place("b"), await place("k3")];
+  assert.ok(left[1] < right[1], "the branch beside the centre");
+  for (let i = 0; i < 3; i++) await use("撤销");
   assert.deepEqual((await doc()).nodes, before.nodes);
   await use("布局");
   await choose("收起所有盒子");

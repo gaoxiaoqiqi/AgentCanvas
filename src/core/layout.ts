@@ -132,9 +132,101 @@ export interface Item extends Size {
 export function layOut(layout: Layout, items: readonly Item[], links: readonly (readonly [string, string])[], gap: number): Map<string, Point> {
   if (layout === "right") return arrangeItems(items, links, gap);
   if (layout === "grid") return arrangeItems(items, [], gap);
+  if (layout === "mind") return mindMap(items, links, gap);
   // Downwards is the same with the two axes exchanged.
   const turned = arrangeItems(items.map(({ id, w, h }) => ({ id, w: h, h: w })), links, gap);
   return new Map([...turned].map(([id, { x, y }]) => [id, { x: y, y: x }]));
+}
+
+/**
+ * Every group of linked items becomes a tree around the item it starts from, one below the other,
+ * with unlinked items in a grid at the end. Links that are not part of a tree change nothing.
+ */
+function mindMap(items: readonly Item[], links: readonly (readonly [string, string])[], gap: number): Map<string, Point> {
+  const index = new Map(items.map((item, i) => [item.id, i]));
+  const near = items.map(() => new Set<number>());
+  const inputs = new Uint32Array(items.length);
+  for (const [from, to] of links) {
+    const [a, b] = [index.get(from), index.get(to)];
+    if (a === undefined || b === undefined || a === b || near[a]?.has(b)) continue;
+    near[a]?.add(b);
+    near[b]?.add(a);
+    inputs[b] = (inputs[b] as number) + 1;
+  }
+  const size = (i: number) => items[i] as Item;
+  const result = new Map<string, Point>();
+  const seen = new Uint8Array(items.length);
+  let bottom = 0;
+  for (let first = 0; first < items.length; first++) {
+    if (seen[first] || near[first]?.size === 0) continue;
+    const group = [first];
+    seen[first] = 1;
+    for (const i of group) for (const n of near[i] as Set<number>) if (!seen[n]) { seen[n] = 1; group.push(n); }
+    // The root: nothing leads to it, and it has the most branches.
+    const branches = (i: number) => (near[i] as Set<number>).size;
+    const root = group.reduce((a, b) => ((Number(inputs[b] === 0) - Number(inputs[a] === 0) || branches(b) - branches(a) || a - b) > 0 ? b : a));
+
+    // Breadth first, so that parents come before their children and nothing has to recurse.
+    const children = new Map<number, number[]>();
+    const depth = new Map([[root, 0]]);
+    const order = [root];
+    for (const i of order) {
+      const next = [...(near[i] as Set<number>)].filter((n) => !depth.has(n)).sort((a, b) => a - b);
+      children.set(i, next);
+      for (const n of next) {
+        depth.set(n, (depth.get(i) as number) + 1);
+        order.push(n);
+      }
+    }
+    const tall = new Map<number, number>(); // of an item with all its branches
+    const stack = (list: readonly number[]) => list.reduce((sum, i) => sum + (tall.get(i) as number) + gap, -gap);
+    for (const i of [...order].reverse()) if (i !== root) tall.set(i, Math.max(size(i).h, stack(children.get(i) as number[])));
+
+    // The first branches go to the right until half the height is used up.
+    const main = children.get(root) as number[];
+    const half = stack(main) / 2;
+    let count = 0;
+    while (count < main.length && (count === 0 || stack(main.slice(0, count + 1)) <= half + gap)) count++;
+    const height = Math.max(size(root).h, stack(main.slice(0, count)), stack(main.slice(count)));
+    const spots = new Map([[root, { x: 0, y: (height - size(root).h) / 2 }]]);
+    for (const [side, list] of [[1, main.slice(0, count)], [-1, main.slice(count)]] as const) {
+      const widths: number[] = [];
+      const top = new Map<number, number>();
+      const spread = (list: readonly number[], middle: number) => {
+        let y = middle - stack(list) / 2;
+        for (const i of list) {
+          top.set(i, y);
+          y += (tall.get(i) as number) + gap;
+        }
+      };
+      spread(list, height / 2);
+      const own: number[] = [...list];
+      for (const i of own) {
+        const d = depth.get(i) as number;
+        widths[d] = Math.max(widths[d] ?? 0, size(i).w);
+        const middle = (top.get(i) as number) + (tall.get(i) as number) / 2;
+        spread(children.get(i) as number[], middle);
+        own.push(...(children.get(i) as number[]));
+      }
+      const starts: number[] = []; // distance of each column from the root's left edge
+      let x = side > 0 ? size(root).w + 2 * gap : 2 * gap;
+      for (let d = 1; d < widths.length; d++) {
+        starts[d] = x;
+        x += (widths[d] as number) + 2 * gap;
+      }
+      for (const i of own) {
+        const start = starts[depth.get(i) as number] as number;
+        const y = (top.get(i) as number) + ((tall.get(i) as number) - size(i).h) / 2;
+        spots.set(i, { x: side > 0 ? start : -start - size(i).w, y });
+      }
+    }
+    const left = [...spots.values()].reduce((least, { x }) => Math.min(least, x), 0);
+    for (const [i, { x, y }] of spots) result.set(size(i).id, { x: Math.round(x - left), y: Math.round(bottom + y) });
+    bottom += height + 2 * gap;
+  }
+  const loose = items.filter((_, i) => !seen[i]);
+  for (const [id, { x, y }] of arrangeItems(loose, [], gap)) result.set(id, { x, y: y + Math.round(bottom) });
+  return result;
 }
 
 /**

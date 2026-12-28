@@ -10,7 +10,7 @@ import type { FormOptions } from "./forms.ts";
 import { streamOf } from "./hit.ts";
 import type { Handles } from "./hit.ts";
 import { Painter } from "./painter.ts";
-import type { EdgeStyle, Frame } from "./painter.ts";
+import type { EdgeStyle, Frame, Tint } from "./painter.ts";
 import { buildScene, nodesInArea } from "./scene.ts";
 import type { Scene, SceneNode } from "./scene.ts";
 import type { DrawShape } from "./shape.ts";
@@ -26,6 +26,7 @@ export interface EngineOptions {
   forms?: Partial<FormOptions>;
   /** How nodes of a type are drawn if they are not cards. */
   shapeOf?(type: string): DrawShape | undefined;
+  tintOf?(type: string): Tint | undefined;
   onMeasure?(sizes: Record<string, Size>): void;
   onCamera?(camera: Camera): void;
 }
@@ -129,7 +130,7 @@ export class Engine {
   constructor(options: EngineOptions) {
     this.#options = options;
     this.#forms = { ...DEFAULT_FORMS, ...options.forms };
-    this.#painter = new Painter(options.types, options.edgeStyles ?? {}, options.shapeOf);
+    this.#painter = new Painter(options.types, options.edgeStyles ?? {}, options.shapeOf, options.tintOf);
     this.#scene = buildScene(options.document, options.types);
   }
 

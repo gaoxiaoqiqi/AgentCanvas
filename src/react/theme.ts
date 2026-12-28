@@ -63,6 +63,7 @@ export const STYLE = `
 .ac-menu > button[data-danger] { color: var(--ac-danger); }
 .ac-menu > button[data-divided] { margin-top: 9px; }
 .ac-menu > button[data-divided]::before { content: ""; position: absolute; left: 4px; right: 4px; margin-top: -11px; border-top: 1px solid var(--ac-card-border); }
+.ac-menu-head { padding: 6px 10px 2px; font-size: 12px; color: var(--ac-muted); }
 .ac-menu kbd { font: inherit; color: var(--ac-muted); }
 .ac-rename {
   box-sizing: border-box; height: 32px; padding: 4px 8px; pointer-events: auto; user-select: text; font: 600 14px/20px var(--ac-font);

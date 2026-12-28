@@ -2,7 +2,7 @@
 
 - 依据：[requirements.md](requirements.md) 第 7、8 节。本文只写做法；与需求不一致时以需求为准。
 - 渲染见 [render-design.md](render-design.md)，数据和操作见 [core-design.md](core-design.md)。
-- 示例：`npm run example`，然后打开 `http://127.0.0.1:5180/`。有一个复杂的（社区图书节，8 种节点、9 个盒子）和一个简单的。源码在 [examples/demo](../examples/demo)。
+- 示例：`npm run example`，然后打开 `http://127.0.0.1:5180/`。有三个：节点大全（18 种节点各至少一个）、一个复杂的（社区图书节，9 个盒子）和一个简单的。源码在 [examples/demo](../examples/demo)。
 
 ## 1. 用法
 
@@ -22,7 +22,7 @@
 | 属性 | 用途 |
 | --- | --- |
 | `features` | 关掉单项能力，如 `{ connect: false }`：`select` `move` `resize` `create` `remove` `connect` `rename` `undo` `copy` `arrange` `menu` `keyboard` |
-| `menu(items, context)` | 增删右键菜单项 |
+| `menu(items, context)` | 增删右键菜单项。菜单项的 `heading` 是写在它上面的小标题 |
 | `edgeType` | 用户手动连线的类型 |
 | `hiddenEdgeTypes` | 不显示的连线类型 |
 | `inset` | 四边被使用方的控件盖住多少像素，如 `{ top: 64 }`；“看全图”会避开 |
@@ -40,11 +40,11 @@
 | 撤销、重做 | 只管自己的历史；没有可撤的就变灰 |
 | 每种节点一个 | 点一下：放在视野中间最近的空处；选中了一个盒子就加进那个盒子。拖到画布上：放在松手的地方，Esc 取消 |
 | 盒子 | 选中了节点就用新盒子装起来，否则新建一个空盒子 |
-| 布局 | 从左到右、从上到下、网格，会重排整张画布并看全图，可以撤销；另有“只整理没有手动摆过的”和收起、展开所有盒子 |
+| 布局 | 从左到右、从上到下、网格、思维导图，会重排整张画布并看全图，可以撤销；另有“只整理没有手动摆过的”和收起、展开所有盒子 |
 | 副本、删除 | 作用于选中的对象 |
 
-- `types` 选择提供哪些节点类型；`children` 加自己的按钮。`features` 里关掉的能力没有按钮，画布只读时按钮变灰。
-- 自己做控件时用 `useControls()` 取得 `commands` 和 `document`；`commands.openMenu(按钮, 菜单项)` 打开和库里一样的菜单。
+- `types` 选择提供哪些节点类型；类型多时，把不常用的放进 `more={[{ title: "资料", types: ["link", "map"] }]}`，它们会出现在“更多节点”菜单里，按组列出。`children` 加自己的按钮。`features` 里关掉的能力没有按钮，画布只读时按钮变灰。
+- 自己做控件时用 `useControls()` 取得 `commands` 和 `document`；`commands.openMenu(按钮, 菜单项)` 打开和库里一样的菜单；`commands.createNode(类型, 位置, 盒子, { title, data })` 新建带内容的节点，盒子写 `undefined` 就按位置判断，例如把文件从桌面拖进来时。
 
 ### 节点的 `Body`
 
@@ -57,6 +57,10 @@
 - `useField(名称, 当前值, 提交)`：文字输入框用。没提交的文字由库保存，离开输入框时才提交；被拒绝时保留用户写的内容。
 - 卡片内容的滚动位置由库保存。内部还有别的滚动区时，给它加 `data-keep-scroll`。
 - 给元素加 `data-item-id="…"`，连线就能落在节点里的这一项上。
+
+### 底色
+
+`{ Body, tint: (data) => data.done ? "#3f9d63" : undefined }`：给卡片加一层很淡的颜色，卡片和缩小后的摘要用同一种。要写成具体的颜色，不能是 CSS 变量，因为画布不认识变量。
 
 ### 特殊图形
 

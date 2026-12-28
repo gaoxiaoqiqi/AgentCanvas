@@ -132,12 +132,16 @@ export interface SummaryText {
   status: string | undefined;
 }
 
-/** What a summary says, cut to the width of the node. `big`: only the title, in larger type. */
+/** What a summary says, cut to the size of the node. `big`: in larger type, and with fewer lines. */
 export function summaryText(item: SceneNode, types: NodeTypes, big: boolean): SummaryText {
   const { title, lines = [], status } = types.summary(item.node);
   const room = item.rect.w - 2 * SUMMARY_PAD;
   const text = title ?? item.node.title;
-  if (big) return { title: cut(text, room * (14 / BIG_TITLE)), lines: [], status };
+  if (big) {
+    const rows = Math.max(0, Math.floor((item.rect.h - BIG_TOP - 8) / BIG_LINE));
+    const said = status === undefined ? lines : [status, ...lines];
+    return { title: cut(text, room * (14 / BIG_TITLE)), lines: said.filter((line) => line !== "").slice(0, rows).map((line) => cut(line, room * (14 / BIG_BODY))), status };
+  }
   return {
     title: cut(text, room * (14 / TITLE)),
     lines: lines.slice(0, Math.max(0, Math.floor((item.rect.h - 40) / LINE))).map((line) => cut(line, room * (14 / BODY))),
@@ -147,6 +151,10 @@ export function summaryText(item: SceneNode, types: NodeTypes, big: boolean): Su
 
 export const SUMMARY_PAD = 12;
 export const BIG_TITLE = 26;
+export const BIG_BODY = 21;
+export const BIG_LINE = 29;
+/** Where the lines begin below a title in large type. */
+export const BIG_TOP = 52;
 export const TITLE = 16;
 export const BODY = 13;
 export const LINE = 20;

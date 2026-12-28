@@ -84,14 +84,16 @@ const t = {
     const cards = [...document.querySelectorAll<HTMLElement>(".ac-card")].filter((e) => e.getBoundingClientRect().top > -1e5).map((e) => e.dataset["nodeId"] as string);
     return { cards, wrong: Object.keys(current.nodes).filter((id) => engine.showsCard(id) !== cards.includes(id)) };
   },
-  /** How far, in device pixels, any card is from where the canvas would draw it. */
+  /** How far, in device pixels, any card that is shown is from where the canvas would draw it. */
   offset() {
+    const { engine } = state.handle as CanvasHandle;
     const canvas = document.querySelector("canvas") as HTMLCanvasElement;
     const matrix = (canvas.getContext("2d") as CanvasRenderingContext2D).getTransform();
     const box = canvas.getBoundingClientRect();
     const scale = box.width / canvas.width;
     let worst = 0;
     for (const card of document.querySelectorAll<HTMLElement>(".ac-card")) {
+      if (!engine.showsCard(card.dataset["nodeId"] as string)) continue; // not ready yet and kept far away; `forms` checks that its summary is there
       const { left, top } = card.getBoundingClientRect();
       const { x, y } = (current.nodes[card.dataset["nodeId"] as string] as { at: { x: number; y: number } }).at;
       const drawn = matrix.transformPoint({ x, y });

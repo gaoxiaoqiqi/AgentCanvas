@@ -12,6 +12,8 @@ export interface MenuItem {
   danger?: boolean;
   /** Begins a new section. */
   divided?: boolean;
+  /** Stands above the item and names the section that begins with it. */
+  heading?: string;
   run(): unknown;
 }
 
@@ -120,6 +122,7 @@ export function layoutItems(commands: Commands): MenuItem[] {
       { id: "layout:right", label: "从左到右", run: () => commands.arrange("right") },
       { id: "layout:down", label: "从上到下", run: () => commands.arrange("down") },
       { id: "layout:grid", label: "网格", run: () => commands.arrange("grid") },
+      { id: "layout:mind", label: "思维导图", run: () => commands.arrange("mind") },
     ],
     [{ id: "layout:tidy", label: "只整理没有手动摆过的", run: () => commands.arrange("right", false) }],
     boxes.length > 0 && commands.can("rename") ? [

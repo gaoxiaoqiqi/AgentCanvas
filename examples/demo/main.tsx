@@ -1,12 +1,16 @@
-// Two canvases that a user edits, and an "assistant" that is only a button: no model is called.
-import { useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+// Three canvases that a user edits, and an "assistant" that is only a button: no model is called.
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import type { DragEvent } from "react";
 import { createRoot } from "react-dom/client";
-import type { Actor } from "../../src/core/index.ts";
+import type { Actor, Point } from "../../src/core/index.ts";
 import { CanvasView, Toolbar, ZoomBar, useControls } from "../../src/react/index.ts";
-import type { CanvasHandle } from "../../src/react/index.ts";
+import type { CanvasHandle, Commands } from "../../src/react/index.ts";
+import { contentOf } from "./assets.ts";
+import { menuFor } from "./menu.ts";
+import { Page } from "./parts.tsx";
 import { open, samples } from "./store.ts";
 import type { Opened, Sample } from "./store.ts";
-import { types } from "./types.ts";
+import { COMMON, GROUPS, types } from "./types.ts";
 import { edgeStyles, views } from "./views.tsx";
 
 const me: Actor = { kind: "user", id: "me", name: "我" };
@@ -22,6 +26,27 @@ async function assist({ canvas }: Opened, { ideas }: Sample, round: number): Pro
   return result.ok ? (result.change ? `助手${idea.say}` : "助手看了看，没有可改的") : `助手没有成功：${result.errors[0]?.message}`;
 }
 
+/** Shows an object and selects it; one in a collapsed box cannot be seen, so then the box. */
+function locate({ engine }: Commands, id: string): void {
+  const { nodes, boxes } = engine.scene.document;
+  const home = boxes[nodes[id]?.at.box ?? ""];
+  const shown = home?.collapsed ? home.id : id;
+  engine.select([shown]);
+  engine.fit([shown]);
+}
+
+/** Files from the desktop become nodes where they are dropped. */
+async function drop({ commands }: CanvasHandle, files: File[], at: Point): Promise<void> {
+  let { x } = at;
+  for (const file of files.slice(0, 10)) {
+    const { type, title, data } = await contentOf(file);
+    const [id = ""] = await commands.createNode(type, { x, y: at.y }, undefined, { title, data: { ...data } });
+    x += (commands.engine.scene.nodes.get(id)?.rect.w ?? 280) + 24;
+    if (type === "file" && !data.content) commands.notify(`“${file.name}”超过 200 KB，画布里只记名字和大小`);
+  }
+  if (files.length > 10) commands.notify("一次最多放 10 个文件，其余的没有放上来");
+}
+
 /** Type part of a title, and the canvas goes there. */
 function Find() {
   const { commands, document } = useControls();
@@ -33,10 +58,7 @@ function Find() {
       if (text.trim() !== "") commands.notify(`没有标题里含“${text.trim()}”的对象`);
       return;
     }
-    const box = "type" in found ? document.boxes[found.at.box ?? ""] : undefined;
-    const shown = box?.collapsed ? box.id : found.id; // it cannot be seen in there
-    commands.engine.select([shown]);
-    commands.engine.fit([shown]);
+    locate(commands, found.id);
   };
   return (
     <form className="find" onSubmit={(event) => { event.preventDefault(); go(); }}>
@@ -78,24 +100,47 @@ function Example({ sample, choose, restart }: { sample: Sample; choose(key: stri
     measure();
     return () => watch.disconnect();
   }, []);
+  useEffect(() => {
+    opened.warn = (message) => view.current?.notify(message);
+    return () => { delete opened.warn; };
+  }, [opened]);
+  const page = useMemo(() => ({
+    locate: (id: string) => { if (view.current) locate(view.current.commands, id); },
+    notify: (message: string) => view.current?.notify(message),
+  }), []);
+  const dropping = {
+    onDragOver: (event: DragEvent) => { if (event.dataTransfer.types.includes("Files")) event.preventDefault(); },
+    onDrop: (event: DragEvent) => {
+      if (!event.dataTransfer.types.includes("Files")) return;
+      event.preventDefault(); // or the browser would open the file instead of this page
+      const { left, top } = event.currentTarget.getBoundingClientRect();
+      const { current } = view;
+      if (current && !document.readonly) void drop(current, [...event.dataTransfer.files], current.engine.toCanvas({ x: event.clientX - left, y: event.clientY - top }));
+    },
+  };
   return (
-    <CanvasView
-      ref={view} document={document} canvas={canvas} actor={me} types={types} views={views} edgeStyles={edgeStyles}
-      theme={dark ? "dark" : "light"} hiddenEdgeTypes={hidden} inset={{ top: covered, bottom: 40 }}
-    >
-      <div ref={bar} className="top">
-        <select className="samples" value={sample.key} aria-label="选择示例" onChange={(event) => choose(event.target.value)}>
-          {samples.map(({ key, title }) => <option key={key} value={key}>{title}</option>)}
-        </select>
-        <Toolbar>
-          <button type="button" title="只是模拟，没有调用模型" onClick={async () => { setRound(round + 1); view.current?.notify(await assist(opened, sample, round)); }}>让助手改一下</button>
-          <More hidden={hidden} setHidden={setHidden} dark={dark} setDark={setDark} restart={() => { opened.restart(); restart(); }} />
-        </Toolbar>
-        <Find />
+    <Page value={page}>
+      <div className="whole" {...dropping}>
+        <CanvasView
+          ref={view} document={document} canvas={canvas} actor={me} types={types} views={views} edgeStyles={edgeStyles}
+          theme={dark ? "dark" : "light"} hiddenEdgeTypes={hidden} inset={{ top: covered, bottom: 40 }}
+          menu={(items, context) => (view.current ? menuFor(view.current.commands, items, context) : items)}
+        >
+          <div ref={bar} className="top">
+            <select className="samples" value={sample.key} aria-label="选择示例" onChange={(event) => choose(event.target.value)}>
+              {samples.map(({ key, title }) => <option key={key} value={key}>{title}</option>)}
+            </select>
+            <Toolbar types={COMMON} more={GROUPS}>
+              <button type="button" title="只是模拟，没有调用模型" onClick={async () => { setRound(round + 1); view.current?.notify(await assist(opened, sample, round)); }}>让助手改一下</button>
+              <More hidden={hidden} setHidden={setHidden} dark={dark} setDark={setDark} restart={() => { opened.restart(); restart(); }} />
+            </Toolbar>
+            <Find />
+          </div>
+          <p className="help">点工具栏里的节点就添加；图片和文件可以从桌面直接拖进来。拖空白移动画布，Ctrl 加滚轮缩放，Shift 拖空白框选，右键能改颜色、回答判断。</p>
+          <div className="zoom"><ZoomBar /></div>
+        </CanvasView>
       </div>
-      <p className="help">工具栏里的节点点一下就添加，也可以拖到画布上。拖空白移动画布，Ctrl 加滚轮缩放，Shift 拖空白框选，右键看更多。</p>
-      <div className="zoom"><ZoomBar /></div>
-    </CanvasView>
+    </Page>
   );
 }
 

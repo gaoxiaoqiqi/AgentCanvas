@@ -68,7 +68,7 @@ export const operationSchemas: Record<OperationName, Schema> = {
   arrange: operation("arrange", "自动排列；默认不动用户摆好的对象", {
     box: { ...id, description: "只排这个盒子的内部" },
     all: { type: "boolean", description: "连用户摆好的也重排" },
-    layout: { enum: ["right", "down", "grid"], description: "right 沿连线从左到右（默认），down 沿连线从上到下，grid 不看连线，排成网格" },
+    layout: { enum: ["right", "down", "grid", "mind"], description: "right 沿连线从左到右（默认），down 沿连线从上到下，grid 不看连线，排成网格，mind 像思维导图：源头在中间，分支向两边展开" },
   }, []),
   duplicate: operation("duplicate", "复制对象，保留它们之间的连线", { ids: { type: "array", items: id, minItems: 1 }, box, ...placing }, ["ids"]),
   paste: operation("paste", "粘贴之前复制的对象", {

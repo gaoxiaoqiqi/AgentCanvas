@@ -1,12 +1,12 @@
 import { overlaps } from "../core/layout.ts";
 import type { NodeTypes } from "../core/nodes.ts";
-import type { Rect } from "../core/types.ts";
+import type { CanvasNode, Rect } from "../core/types.ts";
 import { draftRect } from "./draft.ts";
 import type { Draft } from "./draft.ts";
 import { CORNER, PORT_SIZE, ports } from "./hit.ts";
 import { originOnScreen, viewRect } from "./camera.ts";
 import type { Camera } from "./camera.ts";
-import { BIG_TITLE, BODY, LINE, SUMMARY_PAD, TITLE, cut, rectOf, route, summaryText } from "./scene.ts";
+import { BIG_BODY, BIG_LINE, BIG_TITLE, BIG_TOP, BODY, LINE, SUMMARY_PAD, TITLE, cut, rectOf, route, summaryText } from "./scene.ts";
 import type { Scene, SceneBox, SceneEdge, SceneNode, SummaryText } from "./scene.ts";
 import { paintShape, recordShape } from "./shape.ts";
 import type { DrawShape, Mark } from "./shape.ts";
@@ -18,6 +18,21 @@ export interface EdgeStyle {
   width?: number;
   /** Drawn only when nothing moves and cards show their content; solid otherwise (R-7). */
   dashed?: boolean;
+}
+
+/** A CSS colour that a card takes on lightly, in both of its forms; undefined for none. */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export type Tint = (data: any, node: CanvasNode) => string | undefined;
+
+/** How much of the tint there is in the background of a card. */
+export const TINT = 0.16;
+
+export function tintOf(tint: Tint, node: CanvasNode): string | undefined {
+  try {
+    return tint(node.data, node);
+  } catch {
+    return undefined; // a missing colour is no reason to lose the card
+  }
 }
 
 export interface Frame {
@@ -62,10 +77,13 @@ export class Painter {
   readonly #big = new WeakMap<SceneNode, SummaryText>();
   readonly #shapes = new WeakMap<SceneNode, { draw: DrawShape; w: number; h: number; marks: Mark[] }>();
   readonly #shapeOf: (type: string) => DrawShape | undefined;
+  readonly #tintOf: (type: string) => Tint | undefined;
 
-  constructor(types: NodeTypes, edgeStyles: Readonly<Record<string, EdgeStyle>>, shapeOf: (type: string) => DrawShape | undefined = () => undefined) {
+  constructor(types: NodeTypes, edgeStyles: Readonly<Record<string, EdgeStyle>>, shapeOf: (type: string) => DrawShape | undefined = () => undefined,
+    tintFor: (type: string) => Tint | undefined = () => undefined) {
     this.#types = types;
     this.#shapeOf = shapeOf;
+    this.#tintOf = tintFor;
     this.#edgeStyles = edgeStyles;
   }
 
@@ -294,10 +312,19 @@ export class Painter {
     ctx.fillStyle = theme.card;
     ctx.strokeStyle = theme.cardBorder;
     ctx.lineWidth = Math.max(1, 0.75 / camera.zoom);
-    for (const [, r] of seen) {
+    for (const [{ node }, r] of seen) {
       ctx.beginPath();
       ctx.roundRect(r.x, r.y, r.w, r.h, 8);
       ctx.fill();
+      const tint = this.#tintOf(node.type);
+      const color = tint && tintOf(tint, node);
+      if (color) {
+        ctx.globalAlpha = TINT;
+        ctx.fillStyle = color;
+        ctx.fill();
+        ctx.globalAlpha = 1;
+        ctx.fillStyle = theme.card;
+      }
       ctx.stroke();
     }
 
@@ -314,7 +341,13 @@ export class Painter {
     ctx.fillStyle = theme.text;
     ctx.font = `600 ${size}px ${theme.font}`;
     seen.forEach(([, r], i) => ctx.fillText((texts[i] as SummaryText).title, r.x + SUMMARY_PAD, r.y + (big ? Math.min(r.h / 2, 32) : 20)));
-    if (big) return;
+    if (big) {
+      if (BIG_BODY * camera.zoom < 7) return;
+      ctx.fillStyle = theme.muted;
+      ctx.font = `${BIG_BODY}px ${theme.font}`;
+      seen.forEach(([, r], i) => (texts[i] as SummaryText).lines.forEach((line, row) => ctx.fillText(line, r.x + SUMMARY_PAD, r.y + BIG_TOP + (row + 0.5) * BIG_LINE)));
+      return;
+    }
     ctx.fillStyle = theme.muted;
     ctx.font = `${BODY}px ${theme.font}`;
     seen.forEach(([, r], i) => {

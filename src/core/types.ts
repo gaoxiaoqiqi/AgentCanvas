@@ -211,9 +211,10 @@ interface Creating {
 
 /**
  * How `arrange` lays things out: along the edges from left to right (the default) or from top to
- * bottom, or in a grid that takes no notice of the edges.
+ * bottom, in a grid that takes no notice of the edges, or like a mind map, with the object everything
+ * starts from in the middle and its branches on both sides.
  */
-export type Layout = "right" | "down" | "grid";
+export type Layout = "right" | "down" | "grid" | "mind";
 
 /** A detached copy of some objects, as produced by `copy`. */
 export interface Clip {

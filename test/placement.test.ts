@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { arrangeItems } from "../src/core/layout.ts";
+import { arrangeItems, layOut } from "../src/core/layout.ts";
 import type { Operation } from "../src/core/index.ts";
 import { act, agent, assertNoOverlap, bad, does, random, rectOf, setup, user } from "./helpers.ts";
 
@@ -163,7 +163,7 @@ test("F-12 自动排列：有环能结束，同样输入结果相同，任意图
   }
 });
 
-test("F-12 三种排法：向右、向下跟着连线走，网格不看连线；都不重叠，再排一次不变", async () => {
+test("F-12 四种排法：向右、向下和思维导图跟着连线走，网格不看连线；都不重叠，再排一次不变", async () => {
   const s = setup();
   await does(s, user, [
     { op: "addBox", title: "一", id: "x" }, { op: "addBox", title: "二", id: "y" },
@@ -172,7 +172,7 @@ test("F-12 三种排法：向右、向下跟着连线走，网格不看连线；
   ]);
   const at = (id: string) => rectOf(s.doc(), id);
   const seen: string[] = [];
-  for (const layout of ["down", "grid", "right"] as const) {
+  for (const layout of ["down", "grid", "mind", "right"] as const) {
     await does(s, agent, [{ op: "arrange", all: true, layout }]);
     assertNoOverlap(s.doc());
     if (layout === "down") {
@@ -180,16 +180,38 @@ test("F-12 三种排法：向右、向下跟着连线走，网格不看连线；
       assert.ok(at("x").y + at("x").h < at("y").y, "boxes too");
     } else if (layout === "right") {
       assert.ok(at("a").x < at("b").x && at("b").x < at("c").x && at("x").x + at("x").w < at("y").x);
-    } else {
+    } else if (layout === "grid") {
       assert.equal(new Set(["a", "b", "c", "d"].map((id) => at(id).y)).size, 2, "two rows");
     }
     assert.equal((await does(s, agent, [{ op: "arrange", all: true, layout }])).change, null);
     seen.push(JSON.stringify(s.doc().nodes));
   }
-  assert.equal(new Set(seen).size, 3);
+  assert.equal(new Set(seen).size, 4);
   await does(s, agent, [{ op: "arrange", all: true }]);
-  assert.equal(JSON.stringify(s.doc().nodes), seen[2], "to the right by default");
+  assert.equal(JSON.stringify(s.doc().nodes), seen[3], "to the right by default");
   bad(await act(s, agent, [{ op: "arrange", layout: "round" } as unknown as Operation]), "invalid_operation");
+});
+
+test("F-12 思维导图排法：源头在中间，分支分在两边；有环、多组、任意图都不重叠", () => {
+  const box = (id: string, w = 100, h = 50) => ({ id, w, h });
+  const spots = layOut("mind", ["a", "b", "root", "c", "d", "b1", "alone"].map((id) => box(id)), [["root", "a"], ["root", "b"], ["root", "c"], ["root", "d"], ["b", "b1"], ["b1", "root"]], 20);
+  const x = (id: string) => spots.get(id)?.x as number;
+  assert.deepEqual([x("a") > x("root"), x("b") > x("root"), x("c") < x("root"), x("d") < x("root")], [true, true, true, true]);
+  assert.equal(new Set(["a", "b", "c", "d"].map(x)).size, 2, "one column on each side");
+  for (let seed = 1; seed <= 80; seed++) {
+    const r = random(seed);
+    const items = Array.from({ length: 1 + r.int(40) }, (_, i) => box(`n${i}`, 40 + r.int(300), 30 + r.int(200)));
+    const edges = Array.from({ length: r.int(50) }, () => [r.pick(items).id, r.pick(items).id] as const);
+    const first = layOut("mind", items, edges, 20);
+    assert.deepEqual(layOut("mind", items, edges, 20), first, `seed ${seed}`);
+    assert.equal(first.size, items.length);
+    const rects = items.map((item) => ({ ...item, ...(first.get(item.id) as { x: number; y: number }) }));
+    rects.forEach((p, i) => rects.slice(i + 1).forEach((q) => {
+      assert.ok(p.x + p.w <= q.x || q.x + q.w <= p.x || p.y + p.h <= q.y || q.y + q.h <= p.y, `seed ${seed}: ${p.id} overlaps ${q.id}`);
+    }));
+  }
+  const chain = Array.from({ length: 20000 }, (_, i) => box(`n${i}`, 10, 10));
+  assert.equal(layOut("mind", chain, chain.slice(1).map((item, i) => [`n${i}`, item.id] as const), 5).size, 20000);
 });
 
 test("F-12 很长的链不会撑爆调用栈", () => {

@@ -8,6 +8,8 @@ import { layoutItems } from "./menu.ts";
 export interface ToolbarProps {
   /** The node types offered, in this order. Default: all. */
   types?: readonly string[];
+  /** Node types in a menu instead, in groups with a name. For canvases with many types. */
+  more?: readonly { title: string; types: readonly string[] }[];
   /** Buttons of your own, after the others. */
   children?: ReactNode;
 }
@@ -16,7 +18,7 @@ export interface ToolbarProps {
  * Undo, new nodes and boxes, layouts, and what can be done with the selection. To be placed among
  * the children of `CanvasView`. Abilities that are turned off have no button.
  */
-export function Toolbar({ types: wanted, children }: ToolbarProps): ReactNode {
+export function Toolbar({ types: wanted, more = [], children }: ToolbarProps): ReactNode {
   const { commands, document } = useControls();
   const { engine } = commands;
   const selected = useSyncExternalStore(engine.subscribeSelection, () => engine.selected, () => engine.selected);
@@ -36,6 +38,13 @@ export function Toolbar({ types: wanted, children }: ToolbarProps): ReactNode {
         {types.map(({ type, title, description }) => (
           <NewNode key={type} type={type} title={title} description={description} off={locked} />
         ))}
+        {more.length > 0 && (
+          <Tool
+            label="更多节点" title="所有能添加的节点" off={locked} menu
+            run={(button) => commands.openMenu(button, more.flatMap((group) => group.types.flatMap((name) => commands.types.get(name) ?? [])
+              .map(({ type, title }, i) => ({ id: `new:${type}`, label: title, ...(i === 0 && { heading: group.title }), run: () => commands.addNode(type) }))))}
+          />
+        )}
         <Tool
           label="盒子" title={objects.length > 0 ? "把选中的节点放进一个新盒子" : "新建一个空盒子"} off={locked}
           run={() => commands.addBox()}

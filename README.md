@@ -63,7 +63,7 @@ Needs Node 22.18 or later, which runs the TypeScript tests directly.
 
 ```sh
 npm install
-npm run example     # two canvases to try out, at http://127.0.0.1:5180/
+npm run example     # three canvases to try out, at http://127.0.0.1:5180/
 npm run typecheck
 npm test
 npm run test:browser # needs an installed Chrome

@@ -1,5 +1,5 @@
 // What lies above the canvas and belongs to the library: menu, renaming, messages, and the list for keyboard and screen reader.
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { ReactNode, RefObject } from "react";
 import type { CanvasDocument, Point } from "../core/types.ts";
 import type { Commands } from "./commands.ts";
@@ -136,12 +136,15 @@ function Menu({ at, items, button, commands, close }: { at: Point; items: MenuIt
       }}
     >
       {items.map((item) => (
-        <button
-          key={item.id} type="button" role="menuitem" disabled={item.disabled} data-danger={item.danger ? "" : undefined} data-divided={item.divided ? "" : undefined}
-          onClick={() => { close(true); item.run(); }}
-        >
-          <span>{item.label}</span>{item.keys && <kbd>{item.keys}</kbd>}
-        </button>
+        <Fragment key={item.id}>
+          {item.heading && <div className="ac-menu-head" role="presentation">{item.heading}</div>}
+          <button
+            type="button" role="menuitem" disabled={item.disabled} data-danger={item.danger ? "" : undefined} data-divided={item.divided ? "" : undefined}
+            onClick={() => { close(true); item.run(); }}
+          >
+            <span>{item.label}</span>{item.keys && <kbd>{item.keys}</kbd>}
+          </button>
+        </Fragment>
       ))}
     </div>
   );

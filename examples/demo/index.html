@@ -4,7 +4,7 @@
   <meta name="viewport" content="width=device-width" />
   <title>AgentCanvas 示例</title>
   <style>
-    html, body, #app { margin: 0; height: 100%; }
+    html, body, #app, .whole { margin: 0; height: 100%; }
     .ac-controls > .top { position: absolute; left: 12px; right: 12px; top: 12px; display: flex; flex-wrap: wrap; gap: 8px; align-items: start; pointer-events: none; }
     .top > * { pointer-events: auto; }
     .top :is(.samples, .find input) { box-sizing: border-box; height: 36px; padding: 0 10px; font: inherit; color: inherit;
@@ -21,14 +21,15 @@
     .todo { list-style: none; margin: 0 0 6px; padding: 0; }
     .todo li { display: flex; gap: 4px; align-items: center; }
     .todo input:not([type="checkbox"]) { flex: 1; min-width: 0; }
-    .todo button { padding: 0 6px; border: 0; background: none; }
     .table { width: 100%; border-collapse: collapse; }
     .table :is(th, td) { padding: 3px 4px; text-align: center; border-bottom: 1px solid var(--ac-card-border); }
     .table :is(th, td):first-child { text-align: start; }
     .table td > input { box-sizing: border-box; width: 100%; }
     .table .amount { width: 74px; text-align: end; }
+    .table .end { width: 20px; padding: 0; }
     .table b[data-best] { color: var(--ac-accent); }
     .sum { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding-top: 6px; font-size: 13px; color: var(--ac-muted); }
+    .sum .amount { width: 56px; }
     .sum [data-over] { color: var(--ac-danger); }
     .task { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; }
     .task > * { min-width: 0; box-sizing: border-box; }
@@ -36,6 +37,81 @@
     .task[data-status="done"] > select { color: #3f9d63; }
     .task[data-status="blocked"] > select { color: #d0613a; }
     .task[data-status="doing"] > select { color: var(--ac-accent); }
+    .line { display: flex; align-items: center; gap: 6px; }
+    :is(.table, .wide-table) + .line { margin-top: 8px; }
+    .line > input { flex: 1; min-width: 0; }
+    .ac-card .drop { padding: 0 5px; border: 0; background: none; color: var(--ac-muted); opacity: 0.45; }
+    .ac-card .drop:is(:hover, :focus-visible) { opacity: 1; color: var(--ac-danger); }
+    .muted { font-size: 13px; color: var(--ac-muted); }
+    .ac-card a { color: var(--ac-accent); }
+    .ac-card input.muted { color: var(--ac-muted); }
+    .nothing { flex: 1; display: grid; place-items: center; min-height: 60px; color: var(--ac-muted); border: 1px dashed var(--ac-card-border); border-radius: 6px; }
+    .picture, .file, .link, .person, .vote { display: flex; flex-direction: column; gap: 6px; }
+    .ac-card[data-sized] :is(.picture, .file) { height: 100%; }
+    .picture > img { display: block; width: 100%; min-height: 0; object-fit: contain; border-radius: 6px; }
+    .ac-card[data-sized] .picture > img { flex: 1; aspect-ratio: auto !important; }
+    .paper { display: grid; place-items: center; flex: none; width: 34px; height: 40px; font-size: 10px; font-weight: 700; color: #fff; background: #5b7aa8; border-radius: 4px 12px 4px 4px; }
+    .file .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .file small { display: block; color: var(--ac-muted); }
+    .file pre { flex: 1; min-height: 0; max-height: 120px; margin: 0; padding: 6px 8px; overflow: auto; font: 12px/17px ui-monospace, Consolas, monospace; background: var(--ac-background); border-radius: 6px; }
+    .link .wrong { color: var(--ac-danger); }
+    .face { display: grid; place-items: center; flex: none; width: 34px; height: 34px; font-weight: 700; color: #fff; border-radius: 50%; }
+    .ac-card .person .row { display: flex; align-items: center; gap: 6px; padding: 2px 4px; border: 0; background: none; text-align: start; }
+    .person .row:hover { text-decoration: underline; }
+    .person .row small { margin-inline-start: auto; color: var(--ac-muted); }
+    .dot { flex: none; width: 9px; height: 9px; border-radius: 50%; }
+    .option { display: flex; align-items: center; gap: 6px; padding: 3px 6px; border: 1px solid var(--ac-card-border); border-radius: 6px;
+      background: linear-gradient(var(--ac-status), var(--ac-status)) no-repeat; }
+    .option > input { flex: 1; min-width: 0; }
+    .ac-card .tick { flex: none; width: 20px; height: 20px; padding: 0; line-height: 16px; border-radius: 50%; }
+    .ac-card .tick[aria-pressed="true"] { color: #fff; background: var(--ac-accent); border-color: var(--ac-accent); }
+    .metric { display: grid; gap: 6px; }
+    .ac-card .metric .big { width: 0; font-size: 28px; font-weight: 700; line-height: 34px; text-align: end; }
+    .metric .unit { max-width: 56px; }
+    .metric .bar { height: 8px; overflow: hidden; background: var(--ac-grid); border-radius: 4px; }
+    .metric .bar > i { display: block; height: 100%; background: var(--ac-accent); border-radius: 4px; }
+    .metric .amount { flex: none; width: 70px; }
+    .wide-table { overflow-x: auto; }
+    .free :is(th, td) { min-width: 92px; padding: 2px; text-align: start; }
+    .free .end { min-width: 0; }
+    .free input { width: 100%; box-sizing: border-box; }
+    .free th input { font-weight: 600; }
+    .map { display: grid; grid-template-columns: 1.3fr 1fr; gap: 12px; }
+    .map > * { min-width: 0; }
+    .places { display: grid; gap: 4px; align-content: start; }
+    .map .line { margin-top: 6px; }
+    .map .place { margin: 0; }
+    .place input { width: 0; }
+    .map :is(svg, iframe) { display: block; width: 100%; height: auto; border: 0; border-radius: 6px; }
+    .map iframe { aspect-ratio: 400 / 170; pointer-events: none; } /* or it would swallow the wheel and every drag */
+    .map .ground { fill: var(--ac-background); }
+    .map .grid { stroke: var(--ac-grid); }
+    .map .scale { fill: none; stroke: var(--ac-muted); }
+    .map text { font-size: 11px; text-anchor: middle; fill: currentColor; }
+    .map .far { text-anchor: start; fill: var(--ac-muted); }
+    .map g { cursor: pointer; }
+    .map g > path { fill: #d0613a; }
+    .map g[data-on] > path { fill: var(--ac-accent); }
+    .map .number { font-size: 10px; font-weight: 700; fill: #fff; }
+    .place > input.muted { flex: 1.7; }
+    .ac-card .pin { flex: none; width: 22px; padding: 0; border-radius: 50%; }
+    .ac-card .pin[aria-pressed="true"] { border-color: var(--ac-accent); color: var(--ac-accent); }
+    .mind { margin-top: 6px; overflow: auto; }
+    .mind > div { position: relative; margin: 0 auto; }
+    .mind svg { position: absolute; inset: 0; }
+    .topic { position: absolute; box-sizing: border-box; display: flex; align-items: center; border: 1px solid; border-radius: 8px; }
+    .topic[data-depth="0"] { font-weight: 700; color: #fff; background: var(--ac-accent); border-color: var(--ac-accent); border-radius: 18px; }
+    .topic[data-depth="1"] { font-weight: 600; }
+    .topic > :is(span:not(.tools), input, button:first-child) { box-sizing: border-box; width: 100%; padding: 0 10px; text-align: center; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .ac-card .topic > button:first-child { height: 100%; border: 0; background: none; font-size: 14px; font-weight: inherit; }
+    .topic > button:first-child:hover { text-decoration: underline; }
+    .ac-card .topic > input { height: 100%; font-weight: inherit; }
+    .ac-card .fold { position: absolute; top: 50%; translate: 0 -50%; min-width: 18px; height: 18px; padding: 0 3px; font-size: 11px; line-height: 14px; border-radius: 9px; background: var(--ac-card); }
+    .topic[data-side="1"] > .fold { left: calc(100% + 2px); }
+    .topic[data-side="-1"] > .fold { right: calc(100% + 2px); }
+    .topic > .tools { position: absolute; z-index: 1; right: 0; bottom: calc(100% - 4px); display: none; gap: 2px; }
+    .topic:is(:hover, :focus-within) > .tools { display: flex; }
+    .ac-card .tools > button { width: 22px; height: 20px; padding: 0; line-height: 16px; background: var(--ac-card); }
     .ac-card [type="date"] { color-scheme: light dark; }
   </style>
   <div id="app"></div>

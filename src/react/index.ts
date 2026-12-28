@@ -9,5 +9,5 @@ export { useField } from "./field.ts";
 export type { Field } from "./field.ts";
 export type { FormOptions } from "./forms.ts";
 export type { MenuContext, MenuItem } from "./menu.ts";
-export type { EdgeStyle } from "./painter.ts";
+export type { EdgeStyle, Tint } from "./painter.ts";
 export type { DrawShape, ShapeColor, ShapeInfo, ShapePen } from "./shape.ts";

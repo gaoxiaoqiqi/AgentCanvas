@@ -124,11 +124,11 @@ export class Commands {
     return this.types.size({ id: "", type: typeName, title: "", data: this.#newData(typeName), at: { box: null, x: 0, y: 0, by: "user" } }).size;
   }
 
-  /** Creates a node with its corner at a point, by default in the box that is there. */
-  createNode(typeName: string, at: Point, box: string | null = boxAt(this.engine.scene, at) ?? null): Promise<string[]> {
+  /** Creates a node with its corner at a point, by default in the box that is there and with nothing in it. */
+  createNode(typeName: string, at: Point, box: string | null = boxAt(this.engine.scene, at) ?? null, content: { title?: string; data?: JsonObject } = {}): Promise<string[]> {
     if (!this.types.get(typeName)) return Promise.resolve([]);
     const hidden = box !== null && this.engine.scene.boxes.get(box)?.box.collapsed; // nobody sees where in it
-    return this.#submitAndSelect([{ op: "addNode", type: typeName, box, ...(!hidden && { position: round(at) }), data: this.#newData(typeName) }]);
+    return this.#submitAndSelect([{ op: "addNode", type: typeName, box, ...(!hidden && { position: round(at) }), data: this.#newData(typeName), ...content }]);
   }
 
   /** Creates a node where there is room: in the selected box, or else close to the middle of the view. */

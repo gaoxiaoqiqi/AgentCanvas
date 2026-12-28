@@ -1,10 +1,11 @@
-// Where the examples live: in memory, saved in the browser. Also stands in for a data source that works values out.
+// Where the examples live: in memory, saved in the browser.
 import { createCanvas, createMemorySource, openDocument } from "../../src/core/index.ts";
-import type { Canvas, CanvasDocument, JsonObject, MemorySource, Operation } from "../../src/core/index.ts";
+import type { Canvas, CanvasDocument, MemorySource, Operation } from "../../src/core/index.ts";
 import * as festival from "./festival.ts";
+import { follow } from "./follow.ts";
+import * as showcase from "./showcase.ts";
 import * as weekend from "./weekend.ts";
-import { inOrder, types } from "./types.ts";
-import type { Budget, Task, Todo } from "./types.ts";
+import { types } from "./types.ts";
 
 export interface Idea { say: string; ops(document: CanvasDocument): Operation[] }
 export interface Sample {
@@ -17,6 +18,15 @@ export interface Sample {
 
 const rowKey = (document: CanvasDocument) => `x${document.version}`;
 export const samples: Sample[] = [
+  {
+    key: "agentcanvas-showcase", title: "节点大全（18 种）", start: showcase.start,
+    ideas: [
+      { say: "投了草莓一票", ops: () => [{ op: "updateNode", id: "first", set: { "votes/assistant": "berry" } }] },
+      { say: "把“买土和花盆”标成完成，时间线和进度跟着变", ops: () => [{ op: "updateNode", id: "buy", data: { status: "done", text: "都买齐了" } }] },
+      { say: "在植物表里加了“小葱”", ops: (document) => [{ op: "updateNode", id: "plants", set: { [`rows/${rowKey(document)}`]: { order: `d${rowKey(document)}`, cells: { name: "小葱", light: "半天", water: "两天一次", sow: "全年", eat: "一个月" } } } }] },
+      { say: "在思维导图的“照看”下面补了一条", ops: (document) => [{ op: "updateNode", id: "ideas", set: { [`topics/${rowKey(document)}`]: { order: `k${rowKey(document)}`, text: "每周转一次盆", parent: "care" } } }] },
+    ],
+  },
   {
     key: "agentcanvas-festival", title: "社区图书节（复杂）", start: festival.start,
     ideas: [
@@ -38,7 +48,13 @@ export const samples: Sample[] = [
   },
 ];
 
-export interface Opened { source: MemorySource; canvas: Canvas; restart(): void }
+export interface Opened {
+  source: MemorySource;
+  canvas: Canvas;
+  restart(): void;
+  /** Set by the page, to tell the user when something goes wrong here. */
+  warn?: (message: string) => void;
+}
 const opened = new Map<string, Opened>();
 
 /** The canvas of a sample, as it was left last time. */
@@ -57,7 +73,13 @@ export function open(sample: Sample): Opened {
   const stop = source.subscribe(() => {
     follow(source);
     clearTimeout(saving);
-    saving = setTimeout(() => localStorage.setItem(sample.key, JSON.stringify(source.snapshot().document)), 300);
+    saving = setTimeout(() => {
+      try {
+        localStorage.setItem(sample.key, JSON.stringify(source.snapshot().document));
+      } catch {
+        result.warn?.("浏览器给这个页面的空间满了，这次改动没有存下来。删掉几张图片或文件再试");
+      }
+    }, 300);
   });
   follow(source);
   const result: Opened = {
@@ -81,33 +103,4 @@ function saved(sample: Sample): CanvasDocument {
     console.warn("存下来的画布打不开，重新开始", error);
   }
   return sample.start();
-}
-
-/** Works out what charts and progress nodes show. Values that are the same already are not written again. */
-function follow(source: MemorySource): void {
-  const { nodes, edges } = source.snapshot().document;
-  const values: Record<string, JsonObject | null> = {};
-  for (const node of Object.values(nodes)) {
-    if (node.type !== "chart" && node.type !== "progress") continue;
-    const next = node.type === "progress" ? progress(nodes) : spending(Object.values(edges).filter((edge) => edge.to.id === node.id).map((edge) => nodes[edge.from.id]));
-    if (JSON.stringify(next) !== JSON.stringify(node.computed ?? null)) values[node.id] = next;
-  }
-  if (Object.keys(values).length > 0) source.setComputed(values);
-}
-
-function spending(from: (CanvasDocument["nodes"][string] | undefined)[]): JsonObject | null {
-  const rows = from.flatMap((node) => (node?.type === "budget" ? inOrder((node.data as Budget).rows) : []))
-    .map(([, { name, plan, spent = 0 }]) => ({ name, plan, spent }));
-  return rows.length > 0 ? { rows } : null;
-}
-
-function progress(nodes: CanvasDocument["nodes"]): JsonObject {
-  const count = { done: 0, doing: 0, blocked: 0, todo: 0, items: 0, ticked: 0 };
-  for (const { type, data } of Object.values(nodes)) {
-    if (type === "task") count[(data as Task).status ?? "todo"]++;
-    const items = type === "todo" ? Object.values((data as Todo).items ?? {}) : [];
-    count.items += items.length;
-    count.ticked += items.filter((item) => item.done).length;
-  }
-  return count;
 }

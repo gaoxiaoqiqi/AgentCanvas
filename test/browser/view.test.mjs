@@ -124,7 +124,7 @@ for (const dpr of [1, 1.5, 2]) {
           moving = Math.max(moving, t.offset());
         }
         await t.still();
-        still = Math.max(still, t.offset());
+        still = t.forms().cards.length > 0 ? Math.max(still, t.offset()) : Infinity;
       }
       return { still, moving, size: [canvas.width, canvas.height] };
     });

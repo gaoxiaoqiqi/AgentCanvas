@@ -19,6 +19,8 @@ import { Layer } from "./layer.tsx";
 import type { LayerHandle } from "./layer.tsx";
 import type { MenuContext, MenuItem } from "./menu.ts";
 import type { EdgeStyle } from "./painter.ts";
+import { TINT, tintOf } from "./painter.ts";
+import type { Tint } from "./painter.ts";
 import type { DrawShape } from "./shape.ts";
 import { STYLE } from "./theme.ts";
 
@@ -38,7 +40,7 @@ export type NodeUpdate = Omit<Extract<Operation, { op: "updateNode" }>, "op" | "
 /** Either a component inside a card, or a shape of its own, drawn on the canvas, for nodes that nobody types into. */
 // Each type's view knows its own data.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-export type NodeView = { Body: ComponentType<BodyProps<any>>; draw?: never } | { draw: DrawShape<any>; Body?: never };
+export type NodeView = { Body: ComponentType<BodyProps<any>>; tint?: Tint; draw?: never } | { draw: DrawShape<any>; Body?: never; tint?: never };
 
 const registered = new Map<string, NodeView>();
 
@@ -116,6 +118,7 @@ export function CanvasView(props: CanvasViewProps): ReactNode {
     types, document,
     ...(props.edgeStyles && { edgeStyles: props.edgeStyles }), ...(props.forms && { forms: props.forms }),
     shapeOf: (type) => viewOf(latest.current.views, type)?.draw,
+    tintOf: (type) => viewOf(latest.current.views, type)?.tint,
     commit: (change) => flushSync(change),
     onMeasure(sizes) {
       if (latest.current.onMeasure) latest.current.onMeasure(sizes);
@@ -198,11 +201,12 @@ const Card = memo(function Card({ id, engine, commands, views, editable }: Cards
   }, [commands, id]);
   if (!item) return null;
   const { node, rect, locked } = item;
-  const Body = viewOf(views, node.type)?.Body;
+  const { Body, tint } = viewOf(views, node.type) ?? {};
+  const color = tint && tintOf(tint, node);
   return (
     <div
       ref={observe} className="ac-card" data-node-id={id} data-sized={node.size ? "" : undefined}
-      style={{ left: rect.x, top: rect.y, width: rect.w, ...(node.size && { height: rect.h }) }}
+      style={{ left: rect.x, top: rect.y, width: rect.w, ...(node.size && { height: rect.h }), ...(color && { background: `color-mix(in srgb, ${color} ${TINT * 100}%, var(--ac-card))` }) }}
     >
       <div className="ac-card-title">{node.title}</div>
       <div className="ac-card-body">
