@@ -1,5 +1,8 @@
 export { CanvasView, ZoomBar, registerView } from "./CanvasView.tsx";
 export type { BodyProps, CanvasHandle, CanvasViewProps, NodeUpdate, NodeView } from "./CanvasView.tsx";
+export { Toolbar } from "./toolbar.tsx";
+export type { ToolbarProps } from "./toolbar.tsx";
+export { useControls } from "./context.ts";
 export type { Camera } from "./camera.ts";
 export type { Commands, Feature } from "./commands.ts";
 export { useField } from "./field.ts";

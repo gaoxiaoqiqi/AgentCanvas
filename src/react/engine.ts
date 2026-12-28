@@ -30,6 +30,9 @@ export interface EngineOptions {
   onCamera?(camera: Camera): void;
 }
 
+/** View pixels along the borders that are covered by controls. */
+export interface Inset { top: number; right: number; bottom: number; left: number }
+
 interface Layers {
   root: HTMLElement;
   /** Holds the three others and is all that moves during a gesture. */
@@ -191,6 +194,9 @@ export class Engine {
     return this.#form;
   }
 
+  /** `fit` keeps clear of this. */
+  inset: Inset = { top: 0, right: 0, bottom: 0, left: 0 };
+
   /** The size of the view in CSS pixels. */
   get view(): Size {
     return this.#view;
@@ -256,7 +262,10 @@ export class Engine {
     const bounds = boundsOf(all.filter(({ id }) => !ids || ids.includes(id)).map(({ rect }) => rect));
     const { root } = this.#layers ?? {};
     const view = this.#view.w > 0 || !root ? this.#view : { w: root.clientWidth, h: root.clientHeight };
-    if (bounds && view.w > 0) this.setCamera(fitRect(bounds, view));
+    if (!bounds || view.w === 0) return;
+    const { top, right, bottom, left } = this.inset;
+    const { x, y, zoom } = fitRect(bounds, { w: Math.max(1, view.w - left - right), h: Math.max(1, view.h - top - bottom) });
+    this.setCamera({ x: x - left / zoom, y: y - top / zoom, zoom });
   }
 
   select(ids: readonly string[]): void {

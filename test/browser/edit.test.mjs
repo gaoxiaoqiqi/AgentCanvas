@@ -9,6 +9,7 @@ before(async () => {
   const script = await bundle(fileURLToPath(new URL("edit-page.tsx", import.meta.url)));
   browser = await launch({ headless: true });
   page = await openPage(browser, script);
+  page.setDefaultTimeout(5000);
 });
 after(() => browser?.close());
 beforeEach(() => page.evaluate(() => window.e.open()));
@@ -433,4 +434,114 @@ test("特殊图形：画在画布上，没有卡片；照样能拖、改大小�
   await still();
   assert.notDeepEqual(await color(800, 530), [255, 0, 0]);
   assert.equal(await page.locator(".ac-card").count(), 3);
+});
+
+const tool = (name) => page.getByRole("toolbar").getByRole("button", { name, exact: true });
+const use = async (name) => { await tool(name).click(); await still(); };
+const off = (name) => tool(name).getAttribute("aria-disabled");
+const middle = async (locator) => { const b = await locator.boundingBox(); return [b.x + b.width / 2, b.y + b.height / 2]; };
+
+test("工具栏：撤销和重做按钮跟着自己的历史走，点完按钮快捷键照常用", async () => {
+  await run(() => window.e.open({ bar: true }));
+  assert.deepEqual([await off("撤销"), await off("重做"), await off("删除")], ["true", "true", "true"]);
+  await run(() => window.e.agent([{ op: "updateNode", id: "k1", title: "对方改的" }]));
+  await still();
+  assert.equal(await off("撤销"), "true", "only one's own steps count");
+  await drag(TITLE3, [TITLE3[0], TITLE3[1] + 100]);
+  assert.equal(await off("撤销"), null);
+  await use("撤销");
+  assert.deepEqual([await place("k3"), await off("撤销"), await off("重做")], [[null, 760, 170], "true", null]);
+  await use("重做");
+  assert.deepEqual(await place("k3"), [null, 760, 270]);
+  await press("Control+z");
+  assert.deepEqual(await place("k3"), [null, 760, 170]);
+});
+
+test("工具栏：点一下添加到视野里的空处；选中盒子就加进盒子", async () => {
+  await run(() => window.e.open({ bar: true }));
+  for (let i = 0; i < 3; i++) await use("添加卡片");
+  const added = Object.values((await doc()).nodes).filter(({ id }) => !["k1", "k2", "k3"].includes(id));
+  assert.deepEqual(added.map((n) => n.at.box), [null, null, null]);
+  const { nodes, boxes } = await run(() => { const { scene } = window.e.handle.engine; return { nodes: [...scene.nodes.values()].map(({ id, rect }) => ({ id, ...rect })), boxes: [...scene.boxes.values()].map(({ rect }) => rect) }; });
+  const apart = (a, b) => a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y;
+  for (const { id } of added) {
+    const mine = nodes.find((n) => n.id === id);
+    for (const other of [...nodes.filter((n) => n.id !== id), ...boxes]) assert.ok(apart(mine, other), `${id} overlaps`);
+  }
+  assert.deepEqual(await run(() => window.e.selected), [added[2].id]);
+  const card = await page.locator(`.ac-card[data-node-id="${added[2].id}"]`).boundingBox();
+  const view = page.viewportSize();
+  assert.ok(card.x >= 0 && card.y >= 0 && card.x + card.width <= view.width && card.y + card.height <= view.height, "in view");
+  await run(() => window.e.handle.select(["b"]));
+  await use("添加判断");
+  assert.equal(Object.values((await doc()).nodes).find((n) => n.type === "gate").at.box, "b");
+});
+
+test("工具栏：把节点拖到画布上，放在哪就在哪；Esc 和放回工具栏都不添加", async () => {
+  await run(() => window.e.open({ bar: true }));
+  const from = await middle(tool("添加判断"));
+  await drag(from, [800, 500], { hold: true });
+  assert.ok(await run(() => window.e.handle.engine.draft?.marquee));
+  await page.mouse.up();
+  await still();
+  const gates = async () => Object.values((await doc()).nodes).filter((n) => n.type === "gate");
+  assert.deepEqual((await gates()).map((n) => [n.at.box, n.at.x, n.at.y]), [[null, 720, 484]]);
+  await drag(from, [350, 330]);
+  assert.equal((await gates())[1].at.box, "b");
+  await drag(from, [900, 300], { hold: true });
+  await press("Escape");
+  await page.mouse.up();
+  await still();
+  await drag(from, [from[0] + 60, from[1]]);
+  assert.deepEqual([(await gates()).length, await run(() => window.e.handle.engine.draft)], [2, undefined]);
+  await use("添加判断");
+  assert.equal((await gates()).length, 3, "a click works again afterwards");
+});
+
+test("工具栏：切换布局后看全图，可以撤销；再点一次按钮收起菜单；收起和展开所有盒子", async () => {
+  await run(() => window.e.open({ bar: true, inset: { top: 200 }, extra: [{ op: "addBox", id: "b2", title: "另一个", position: { x: 100, y: 600 } }] }));
+  const before = await doc();
+  await use("布局");
+  assert.equal(await page.locator(".ac-menu").count(), 1);
+  await use("布局");
+  assert.equal(await page.locator(".ac-menu").count(), 0);
+  await use("布局");
+  await choose("从上到下");
+  const [one, two, three] = [await place("k1"), await place("k2"), await place("k3")];
+  assert.ok(one[2] < two[2] && two[2] < three[2]);
+  const top = await run(() => { const { camera, scene } = window.e.handle.engine; return Math.min(...[...scene.boxes.values(), ...scene.nodes.values()].map(({ rect }) => (rect.y - camera.y) * camera.zoom)); });
+  assert.ok(top >= 200, `clear of the covered part, ${top}`);
+  await use("布局");
+  await choose("网格");
+  assert.notDeepEqual(await place("k3"), three);
+  await use("撤销");
+  await use("撤销");
+  assert.deepEqual((await doc()).nodes, before.nodes);
+  await use("布局");
+  await choose("收起所有盒子");
+  assert.deepEqual(Object.values((await doc()).boxes).map((b) => b.collapsed), [true, true]);
+  await use("布局");
+  await choose("展开所有盒子");
+  assert.ok(Object.values((await doc()).boxes).every((b) => !b.collapsed));
+});
+
+test("工具栏：副本、删除、放进新盒子；只读时不能用，关掉的能力没有按钮", async () => {
+  await run(() => window.e.open({ bar: true }));
+  await page.mouse.click(...TITLE3);
+  await use("副本");
+  assert.equal(Object.keys((await doc()).nodes).length, 4);
+  await use("删除");
+  assert.equal(Object.keys((await doc()).nodes).length, 3);
+  await page.mouse.click(...TITLE3);
+  await use("盒子");
+  const boxed = await doc();
+  assert.notEqual(boxed.nodes.k3.at.box, null);
+  assert.deepEqual((await place("k3")).slice(1), [760, 170]);
+  await run(() => window.e.open({ bar: true, extra: [{ op: "updateCanvas", readonly: true }] }));
+  const changes = await run(() => window.e.changes.length);
+  await page.mouse.click(...(await middle(tool("添加卡片")))); // the locator would wait for it to become available
+  await drag(await middle(tool("添加卡片")), [800, 500]);
+  assert.deepEqual([await off("添加卡片"), await off("布局"), await run(() => window.e.changes.length)], ["true", "true", changes]);
+  await run(() => window.e.open({ bar: true, features: { undo: false, create: false, arrange: false, copy: false, remove: false } }));
+  assert.equal(await page.getByRole("toolbar").getByRole("button").count(), 0);
 });

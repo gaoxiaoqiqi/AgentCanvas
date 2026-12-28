@@ -5,11 +5,15 @@
   <title>AgentCanvas 示例</title>
   <style>
     html, body, #app { margin: 0; height: 100%; }
-    .bar { position: absolute; left: 12px; top: 12px; display: flex; gap: 6px; align-items: center; padding: 6px 10px; border-radius: 8px;
-      background: var(--ac-card); border: 1px solid var(--ac-card-border); box-shadow: var(--ac-shadow); }
-    .help { position: absolute; left: 12px; bottom: 12px; margin: 0; max-width: 460px; font-size: 12px; line-height: 18px; color: var(--ac-muted); }
+    .ac-controls > .top { position: absolute; left: 12px; right: 12px; top: 12px; display: flex; flex-wrap: wrap; gap: 8px; align-items: start; pointer-events: none; }
+    .top > * { pointer-events: auto; }
+    .top :is(.samples, .find input) { box-sizing: border-box; height: 36px; padding: 0 10px; font: inherit; color: inherit;
+      background: var(--ac-card); border: 1px solid var(--ac-card-border); border-radius: 8px; box-shadow: var(--ac-shadow); }
+    .find input { width: 150px; }
+    .help { position: absolute; left: 12px; bottom: 12px; margin: 0; max-width: 520px; padding: 6px 10px; font-size: 12px; line-height: 18px; color: var(--ac-muted);
+      background: var(--ac-card); border: 1px solid var(--ac-card-border); border-radius: 8px; }
     .zoom { position: absolute; right: 12px; bottom: 12px; }
-    .bar button, .ac-card button { font: inherit; font-size: 13px; padding: 3px 8px; border-radius: 5px; cursor: pointer;
+    .ac-card button { font: inherit; font-size: 13px; padding: 3px 8px; border-radius: 5px; cursor: pointer;
       color: inherit; background: var(--ac-background); border: 1px solid var(--ac-card-border); }
     .ac-card :is(input:not([type="checkbox"]), textarea, select) { font: inherit; color: inherit; background: transparent; border: 1px solid transparent; border-radius: 4px; }
     .ac-card :is(input, textarea, select):is(:hover, :focus):not(:disabled) { border-color: var(--ac-card-border); }
@@ -18,10 +22,21 @@
     .todo li { display: flex; gap: 4px; align-items: center; }
     .todo input:not([type="checkbox"]) { flex: 1; min-width: 0; }
     .todo button { padding: 0 6px; border: 0; background: none; }
-    .scores { width: 100%; border-collapse: collapse; }
-    .scores :is(th, td) { padding: 3px 4px; text-align: center; border-bottom: 1px solid var(--ac-card-border); }
-    .scores :is(th, td):first-child { text-align: start; }
-    .scores b[data-best] { color: var(--ac-accent); }
+    .table { width: 100%; border-collapse: collapse; }
+    .table :is(th, td) { padding: 3px 4px; text-align: center; border-bottom: 1px solid var(--ac-card-border); }
+    .table :is(th, td):first-child { text-align: start; }
+    .table td > input { box-sizing: border-box; width: 100%; }
+    .table .amount { width: 74px; text-align: end; }
+    .table b[data-best] { color: var(--ac-accent); }
+    .sum { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding-top: 6px; font-size: 13px; color: var(--ac-muted); }
+    .sum [data-over] { color: var(--ac-danger); }
+    .task { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; }
+    .task > * { min-width: 0; box-sizing: border-box; }
+    .task > .wide { grid-column: 1 / -1; }
+    .task[data-status="done"] > select { color: #3f9d63; }
+    .task[data-status="blocked"] > select { color: #d0613a; }
+    .task[data-status="doing"] > select { color: var(--ac-accent); }
+    .ac-card [type="date"] { color-scheme: light dark; }
   </style>
   <div id="app"></div>
   <script type="module" src="main.js"></script>

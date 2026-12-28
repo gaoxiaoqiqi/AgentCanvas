@@ -1,5 +1,5 @@
 import {
-  Component, Suspense, createContext, memo, useCallback, useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef,
+  Component, Suspense, memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef,
   useState, useSyncExternalStore,
 } from "react";
 import type { ComponentType, ReactNode, Ref, RefObject } from "react";
@@ -11,6 +11,8 @@ import type { Camera } from "./camera.ts";
 import { Commands } from "./commands.ts";
 import type { Feature } from "./commands.ts";
 import { Engine } from "./engine.ts";
+import type { Inset } from "./engine.ts";
+import { ControlsContext, useControls } from "./context.ts";
 import { CardContext } from "./field.ts";
 import type { FormOptions } from "./forms.ts";
 import { Layer } from "./layer.tsx";
@@ -84,6 +86,8 @@ export interface CanvasViewProps {
   views?: Record<string, NodeView>;
   /** Selects these when the list changes. Users can still select something else. */
   selected?: readonly string[];
+  /** Pixels along the borders that your controls cover. "Show everything" keeps clear of them. */
+  inset?: Partial<Inset>;
   /** Read once, like `types` and `forms`. */
   edgeStyles?: Record<string, EdgeStyle>;
   forms?: Partial<FormOptions>;
@@ -100,7 +104,6 @@ export interface CanvasViewProps {
 
 const NONE: readonly string[] = [];
 const SOMEBODY: Actor = { kind: "user", id: "user" };
-export const EngineContext = createContext<Commands | null>(null);
 
 export function CanvasView(props: CanvasViewProps): ReactNode {
   const { document, views, selected, hiddenEdgeTypes = NONE, theme, children, ref } = props;
@@ -123,13 +126,17 @@ export function CanvasView(props: CanvasViewProps): ReactNode {
   const layer = useRef<LayerHandle>(null);
   const [commands] = useState(() => new Commands(engine, types, () => {
     const { canvas, actor = SOMEBODY, features = {}, edgeType } = latest.current;
-    return { canvas, actor, features, edgeType, notify: (message) => layer.current?.notify(message) };
+    return { canvas, actor, features, edgeType, notify: (message) => layer.current?.notify(message), openMenu: (button, items) => layer.current?.openMenu(button, items) };
   }));
   const root = useRef<HTMLDivElement>(null);
   const sheet = useRef<HTMLDivElement>(null);
   const base = useRef<HTMLCanvasElement>(null);
   const content = useRef<HTMLDivElement>(null);
   const overlay = useRef<HTMLCanvasElement>(null);
+
+  const { top = 0, right = 0, bottom = 0, left = 0 } = props.inset ?? {};
+  useLayoutEffect(() => { engine.inset = { top, right, bottom, left }; }, [engine, top, right, bottom, left]);
+  const controls = useMemo(() => ({ commands, document }), [commands, document]);
 
   useEffect(() => {
     if (!root.current || !sheet.current || !base.current || !content.current || !overlay.current) return undefined;
@@ -165,7 +172,7 @@ export function CanvasView(props: CanvasViewProps): ReactNode {
         <div ref={content} className="ac-content" data-form="full"><Cards engine={engine} commands={commands} views={views} editable={props.canvas !== undefined} /></div>
         <canvas ref={overlay} />
       </div>
-      <EngineContext value={commands}><div className="ac-controls">{children}</div></EngineContext>
+      <ControlsContext value={controls}><div className="ac-controls">{children}</div></ControlsContext>
       <Layer root={root as RefObject<HTMLDivElement | null>} commands={commands} document={document} menu={props.menu} handle={layer} />
     </div>
   );
@@ -213,8 +220,7 @@ const Card = memo(function Card({ id, engine, commands, views, editable }: Cards
 
 /** Buttons for the zoom, to be placed among the children of `CanvasView`. */
 export function ZoomBar(): ReactNode {
-  const commands = useContext(EngineContext);
-  if (!commands) throw new Error("ZoomBar 只能放在 CanvasView 里");
+  const { commands } = useControls();
   const { engine } = commands;
   const percent = useSyncExternalStore(engine.subscribeCamera, () => Math.round(engine.camera.zoom * 100), () => 100);
   return (

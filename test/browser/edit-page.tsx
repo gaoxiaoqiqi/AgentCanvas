@@ -4,7 +4,7 @@ import { createRoot } from "react-dom/client";
 import type { Root } from "react-dom/client";
 import { createCanvas, createDocument, createMemorySource, defineNode } from "../../src/core/index.ts";
 import type { CanvasConfig, MemorySource, Operation } from "../../src/core/index.ts";
-import { CanvasView, useField } from "../../src/react/index.ts";
+import { CanvasView, Toolbar, useField } from "../../src/react/index.ts";
 import type { BodyProps, CanvasHandle, CanvasViewProps, DrawShape } from "../../src/react/index.ts";
 
 interface Data { text?: string; long?: boolean }
@@ -61,9 +61,9 @@ const e = {
   /** How often a shape was asked what to draw. */
   drawn: 0,
   agent: async (ops: Operation[]) => (await createCanvas({ source, types: [card, gate] }).submit({ actor: agent, base: source.snapshot().document.version, ops })).ok,
-  async open(props: Partial<CanvasViewProps> & { extra?: Operation[]; noCanvas?: boolean } = {}, config: CanvasConfig = {}) {
+  async open(props: Partial<CanvasViewProps> & { extra?: Operation[]; noCanvas?: boolean; bar?: boolean } = {}, config: CanvasConfig = {}) {
     e.close();
-    const { extra = [], noCanvas, ...others } = props;
+    const { extra = [], noCanvas, bar, ...others } = props;
     source = createMemorySource({ document: createDocument({ id: "d", title: "测试" }) });
     const canvas = createCanvas({ source, types: [card, gate], ...config });
     const result = await canvas.submit({ actor: { kind: "user", id: "setup" }, ops: [...START, ...extra] });
@@ -74,7 +74,9 @@ const e = {
         <CanvasView
           ref={(h) => { handle = h; }} document={document} {...(!noCanvas && { canvas })} actor={me} types={[card, gate]} views={VIEWS}
           initialCamera={{ x: 0, y: 0, zoom: 1 }} onSelect={(ids) => { e.selected = ids; }} {...others}
-        />
+        >
+          {bar && <div style={{ position: "absolute", left: 12, bottom: 12 }}><Toolbar /></div>}
+        </CanvasView>
       );
     }
     root = createRoot(document.getElementById("app") as HTMLElement);

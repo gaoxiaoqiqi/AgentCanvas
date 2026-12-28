@@ -1,11 +1,12 @@
 import type { Canvas, SubmitResult } from "../core/canvas.ts";
-import { BOX_PAD, BOX_TOP, boundsOf } from "../core/layout.ts";
+import { BOX_PAD, BOX_TOP, EMPTY_BOX, GAP, boundsOf, nearestFree } from "../core/layout.ts";
 import { messageOf } from "../core/nodes.ts";
 import type { NodeTypes } from "../core/nodes.ts";
 import { validate } from "../core/schema.ts";
-import type { Actor, Clip, Endpoint, Operation, Point, Rect } from "../core/types.ts";
+import type { Actor, Clip, Endpoint, JsonObject, Layout, Operation, Point, Rect, Size } from "../core/types.ts";
 import type { Engine } from "./engine.ts";
 import { boxAt, isLocked } from "./hit.ts";
+import type { MenuItem } from "./menu.ts";
 import { rectOf } from "./scene.ts";
 
 /** What users can do. A host can turn off each of them. */
@@ -21,6 +22,8 @@ export interface CommandOptions {
   edgeType: string | undefined;
   /** A short message for the user. */
   notify(message: string): void;
+  /** Opens a menu below a button, or closes the one it has opened. */
+  openMenu(button: HTMLElement, items: MenuItem[]): void;
 }
 
 const LOOKING: readonly Feature[] = ["select", "menu", "keyboard"];
@@ -51,6 +54,10 @@ export class Commands {
 
   notify(message: string): void {
     this.#options().notify(message);
+  }
+
+  openMenu(button: HTMLElement, items: MenuItem[]): void {
+    this.#options().openMenu(button, items);
   }
 
   get hasClip(): boolean {
@@ -93,24 +100,87 @@ export class Commands {
   async #submitAndSelect(ops: Operation[]): Promise<string[]> {
     const result = await this.submit(ops);
     if (!result?.ok || !result.change) return [];
-    const { document } = this.engine.scene;
     const added = result.change.edits.flatMap((e) => (e.op === "add" && (e.kind === "node" || e.kind === "box") ? [e] : []));
     const boxes = new Set(added.filter((e) => e.kind === "box").map((e) => e.id));
     // A new box stands for the new nodes in it.
     const ids = added.filter((e) => e.kind === "box" || !boxes.has((e.value as { at: { box: string | null } }).at.box ?? "")).map((e) => e.id);
-    if (document.version < result.version) await new Promise((done) => setTimeout(done)); // the host is about to show it
+    await this.#shown(result.version);
     this.engine.select(ids);
     return ids;
   }
 
-  /** Creates a node with its corner at a point, in the box that is there. */
-  createNode(typeName: string, at: Point): Promise<string[]> {
+  /** Waits a moment until the host shows a version that has just been written. */
+  async #shown(version: number): Promise<void> {
+    for (let i = 0; i < 30 && this.engine.scene.document.version < version; i++) await new Promise((done) => setTimeout(done, i === 0 ? 0 : 16));
+  }
+
+  /** What a new node contains: nothing if its type allows that, else the example. */
+  #newData(typeName: string): JsonObject {
     const type = this.types.get(typeName);
-    if (!type) return Promise.resolve([]);
-    const empty = validate(type.schema, {}).length === 0;
-    return this.#submitAndSelect([{
-      op: "addNode", type: typeName, position: round(at), box: boxAt(this.engine.scene, at) ?? null, ...(!empty && { data: this.types.example(type) }),
-    }]);
+    return !type || validate(type.schema, {}).length === 0 ? {} : this.types.example(type);
+  }
+
+  sizeOfNew(typeName: string): Size {
+    return this.types.size({ id: "", type: typeName, title: "", data: this.#newData(typeName), at: { box: null, x: 0, y: 0, by: "user" } }).size;
+  }
+
+  /** Creates a node with its corner at a point, by default in the box that is there. */
+  createNode(typeName: string, at: Point, box: string | null = boxAt(this.engine.scene, at) ?? null): Promise<string[]> {
+    if (!this.types.get(typeName)) return Promise.resolve([]);
+    const hidden = box !== null && this.engine.scene.boxes.get(box)?.box.collapsed; // nobody sees where in it
+    return this.#submitAndSelect([{ op: "addNode", type: typeName, box, ...(!hidden && { position: round(at) }), data: this.#newData(typeName) }]);
+  }
+
+  /** Creates a node where there is room: in the selected box, or else close to the middle of the view. */
+  async addNode(typeName: string): Promise<string[]> {
+    if (!this.types.get(typeName)) return [];
+    const { selected, scene } = this.engine;
+    const box = selected.length === 1 ? scene.boxes.get(selected[0] as string) : undefined;
+    const ids = box && !box.box.collapsed
+      ? await this.#submitAndSelect([{ op: "addNode", type: typeName, box: box.id, data: this.#newData(typeName) }])
+      : await this.createNode(typeName, this.#room(this.sizeOfNew(typeName)), null);
+    if (ids[0] !== undefined) this.reveal(ids[0]);
+    return ids;
+  }
+
+  /** Puts the selected nodes into a new box, or creates an empty one close to the middle of the view. */
+  async addBox(): Promise<string[]> {
+    const nodes = this.engine.selected.filter((id) => this.engine.scene.nodes.has(id));
+    const ids = nodes.length > 0 ? await this.boxUp(nodes) : await this.createBox(this.#room(EMPTY_BOX));
+    if (ids[0] !== undefined) this.reveal(ids[0]);
+    return ids;
+  }
+
+  /** The free spot closest to the middle of the view. */
+  #room({ w, h }: Size): Point {
+    const { scene, camera, view } = this.engine;
+    const taken = [...[...scene.boxes.values()].map((item) => ({ ...item.rect, h: item.box.size.h })), ...[...scene.nodes.values()].filter(({ node }) => node.at.box === null).map(({ rect }) => rect)];
+    const middle = { x: camera.x + view.w / camera.zoom / 2, y: camera.y + view.h / camera.zoom / 2 };
+    return nearestFree({ x: middle.x - w / 2, y: middle.y - h / 2, w, h }, { taken, gap: GAP, min: { x: -Infinity, y: -Infinity }, right: Infinity });
+  }
+
+  /** Lays out the whole canvas anew and shows it. `all`: also what somebody has placed by hand. */
+  async arrange(layout: Layout, all = true): Promise<void> {
+    const result = await this.submit([{ op: "arrange", layout, all }]);
+    if (!result?.ok || !result.change) return;
+    await this.#shown(result.version);
+    this.engine.fit();
+  }
+
+  /** Collapses or opens all boxes that are not read-only. */
+  async collapseAll(collapsed: boolean): Promise<void> {
+    const boxes = Object.values(this.engine.scene.document.boxes).filter((box) => (box.collapsed ?? false) !== collapsed && !this.locked(box.id));
+    await this.submit(boxes.map(({ id }) => ({ op: "updateBox", id, collapsed })));
+  }
+
+  /** Whether the user has a step to undo and one to redo. */
+  async steps(): Promise<{ undo: boolean; redo: boolean }> {
+    const { canvas, actor } = this.#options();
+    try {
+      return (await canvas?.steps(actor)) ?? { undo: false, redo: false };
+    } catch {
+      return { undo: true, redo: true }; // cannot tell; trying says why
+    }
   }
 
   createBox(at: Point): Promise<string[]> {
@@ -232,12 +302,14 @@ export class Commands {
   /** Moves the view just far enough to show an object. */
   reveal(id: string): void {
     const rect = rectOf(this.engine.scene, id);
-    const { camera, view } = this.engine;
+    const { camera, view, inset } = this.engine;
     if (!rect) return;
-    const [w, h, pad] = [view.w / camera.zoom, view.h / camera.zoom, 40 / camera.zoom];
+    const pad = 40 / camera.zoom;
+    const [left, top] = [camera.x + inset.left / camera.zoom, camera.y + inset.top / camera.zoom];
+    const [w, h] = [(view.w - inset.left - inset.right) / camera.zoom, (view.h - inset.top - inset.bottom) / camera.zoom];
     const shift = (start: number, size: number, from: number, room: number) =>
       (start < from + pad ? start - pad - from : start + size > from + room - pad ? Math.min(start - pad, start + size + pad - room) - from : 0);
-    this.engine.setCamera({ ...camera, x: camera.x + shift(rect.x, rect.w, camera.x, w), y: camera.y + shift(rect.y, rect.h, camera.y, h) });
+    this.engine.setCamera({ ...camera, x: camera.x + shift(rect.x, rect.w, left, w), y: camera.y + shift(rect.y, rect.h, top, h) });
   }
 }
 

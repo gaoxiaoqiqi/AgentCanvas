@@ -2,7 +2,7 @@
 
 - 依据：[requirements.md](requirements.md) 第 7、8 节。本文只写做法；与需求不一致时以需求为准。
 - 渲染见 [render-design.md](render-design.md)，数据和操作见 [core-design.md](core-design.md)。
-- 示例：`npm run example`，然后打开 `http://127.0.0.1:5180/`。源码在 [examples/demo](../examples/demo)。
+- 示例：`npm run example`，然后打开 `http://127.0.0.1:5180/`。有一个复杂的（社区图书节，8 种节点、9 个盒子）和一个简单的。源码在 [examples/demo](../examples/demo)。
 
 ## 1. 用法
 
@@ -11,7 +11,8 @@
   document={document} canvas={canvas} actor={{ kind: "user", id: "u1" }} types={types}
   views={{ note: { Body: NoteBody } }}
 >
-  <ZoomBar />
+  <div className="top"><Toolbar /></div>
+  <div className="corner"><ZoomBar /></div>
 </CanvasView>
 ```
 
@@ -24,10 +25,26 @@
 | `menu(items, context)` | 增删右键菜单项 |
 | `edgeType` | 用户手动连线的类型 |
 | `hiddenEdgeTypes` | 不显示的连线类型 |
+| `inset` | 四边被使用方的控件盖住多少像素，如 `{ top: 64 }`；“看全图”会避开 |
 | `onSelect(ids)` | 选中的对象变了 |
 | `onMeasure(sizes)` | 默认交给 `canvas.measure`；给了就由使用方处理 |
 
 通过 `ref` 可以调用 `select`、`notify`、`fit`，以及 `commands`（菜单和键盘用的同一组命令）。
+
+### 工具栏
+
+`Toolbar` 和 `ZoomBar` 是现成的控件，放在 `CanvasView` 里面，位置由使用方的样式决定。
+
+| 按钮 | 结果 |
+| --- | --- |
+| 撤销、重做 | 只管自己的历史；没有可撤的就变灰 |
+| 每种节点一个 | 点一下：放在视野中间最近的空处；选中了一个盒子就加进那个盒子。拖到画布上：放在松手的地方，Esc 取消 |
+| 盒子 | 选中了节点就用新盒子装起来，否则新建一个空盒子 |
+| 布局 | 从左到右、从上到下、网格，会重排整张画布并看全图，可以撤销；另有“只整理没有手动摆过的”和收起、展开所有盒子 |
+| 副本、删除 | 作用于选中的对象 |
+
+- `types` 选择提供哪些节点类型；`children` 加自己的按钮。`features` 里关掉的能力没有按钮，画布只读时按钮变灰。
+- 自己做控件时用 `useControls()` 取得 `commands` 和 `document`；`commands.openMenu(按钮, 菜单项)` 打开和库里一样的菜单。
 
 ### 节点的 `Body`
 

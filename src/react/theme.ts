@@ -71,6 +71,12 @@ export const STYLE = `
 .ac-zoom { display: flex; gap: 2px; padding: 3px; background: var(--ac-card); border: 1px solid var(--ac-card-border); border-radius: 8px; box-shadow: var(--ac-shadow); }
 .ac-zoom > button { min-width: 30px; height: 28px; padding: 0 8px; border: 0; border-radius: 5px; background: none; color: inherit; font: inherit; cursor: pointer; }
 .ac-zoom > button:is(:hover, :focus-visible) { background: var(--ac-status); }
+.ac-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; padding: 3px; background: var(--ac-card); border: 1px solid var(--ac-card-border); border-radius: 8px; box-shadow: var(--ac-shadow); }
+.ac-bar button { display: inline-flex; align-items: center; min-width: 30px; height: 28px; padding: 0 8px; border: 0; border-radius: 5px; background: none; color: inherit; font: inherit; white-space: nowrap; cursor: pointer; }
+.ac-bar button:is(:hover, :focus-visible):not([aria-disabled="true"]) { background: var(--ac-status); }
+.ac-bar button[aria-disabled="true"] { opacity: 0.4; cursor: default; }
+.ac-bar button[data-new]:not([aria-disabled="true"]) { cursor: grab; touch-action: none; }
+.ac-bar-gap { align-self: stretch; width: 1px; margin: 4px 3px; background: var(--ac-card-border); }
 .ac-card[data-sized] { display: flex; flex-direction: column; }
 .ac-card[data-sized] > .ac-card-body { flex: 1; min-height: 0; overflow: auto; }
 .ac-controls { position: absolute; inset: 0; pointer-events: none; }

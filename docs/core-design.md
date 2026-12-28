@@ -62,13 +62,14 @@
 | `updateEdge` / `removeEdge` | `id`；`from?` `to?` `type?` `label?` |
 | `addNote` | `on` 或 `replyTo`，`text` `id?` `ref?` |
 | `updateNote` / `removeNote` | `id`；`text?` `resolved?` |
-| `arrange` | `box?` `all?` |
+| `arrange` | `box?` `all?` `layout?`：`right`（默认）、`down` 或 `grid` |
 | `duplicate` / `paste` | `ids` / `clip`，`box?` + 摆放。保留内部连线，不带批注 |
 
 - **摆放**：`place: { after | before | above | below | near: 标识 }`，或 `position: { x, y }`。都不给就找一个空位。Agent 默认不能给 `position`。
 - **同批引用**：创建时写 `ref: "$a"`，之后任何填标识的地方都能用 `$a`；结果里的 `refs` 给出真实标识。
 - 自动摆放**从不移动已有对象**。盒子装不下就向右或向下变大；做不到完全避开时照常放下，并在 `warnings` 里说明。
-- `arrange` 默认不动 `by: "user"` 和只读的对象；`all: true` 才是整体重排（只读的仍不动）。`box` 限定只排一个盒子的内部。
+- 按钮要知道能不能撤销时，用 `canvas.steps(actor)`，返回 `{ undo, redo }`。
+- `arrange` 默认不动 `by: "user"` 和只读的对象；`all: true` 才是整体重排（只读的仍不动）。`box` 限定只排一个盒子的内部。`layout` 选排法：`right` 沿连线从左到右，`down` 沿连线从上到下，`grid` 不看连线、排成网格；盒子之间和盒子里面用同一种。
 - `operationSchemas` 是每个操作的 JSON Schema，检查用的就是它，M4 的工具定义可以直接用。
 
 ## 4. 改动记录

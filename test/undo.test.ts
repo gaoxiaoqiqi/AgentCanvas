@@ -20,6 +20,19 @@ test("C-11 各撤各的：撤销只撤自己的上一步，不误撤 Agent 刚�
   bad(await s.canvas.undo({ actor: agent }), "nothing_to_undo");
 });
 
+test("steps 说出能不能撤销和重做，各人分开算", async () => {
+  const s = setup();
+  const steps = (actor = user) => s.canvas.steps(actor);
+  assert.deepEqual(await steps(), { undo: false, redo: false });
+  await does(s, user, [card("a")]);
+  await does(s, agent, [card("b")]);
+  assert.deepEqual([await steps(), await steps(agent2)], [{ undo: true, redo: false }, { undo: false, redo: false }]);
+  await s.canvas.undo({ actor: user });
+  assert.deepEqual([await steps(), await steps(agent)], [{ undo: false, redo: true }, { undo: true, redo: false }]);
+  await does(s, user, [card("c")]);
+  assert.deepEqual(await steps(), { undo: true, redo: false });
+});
+
 test("C-11 这一步里后来被 Agent 改过的字段跳过并提示，其余照常撤销", async () => {
   const s = setup();
   await does(s, user, [card("a", { title: "0", data: { text: "0" } })]);

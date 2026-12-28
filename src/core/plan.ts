@@ -7,7 +7,7 @@ import {
 import { JsonError, cloneJson, hasPath, joinPath, own, pathsOverlap, splitPath, withPath } from "./json.ts";
 import type { FieldChange } from "./json.ts";
 import {
-  BOX_PAD, BOX_TOP, EMPTY_BOX, GAP, ROOT_GAP, arrangeItems, besideAnchor, boundsOf, firstFree, nearestFree,
+  BOX_PAD, BOX_TOP, EMPTY_BOX, GAP, ROOT_GAP, besideAnchor, boundsOf, firstFree, layOut, nearestFree,
   overlaps, slideDown,
 } from "./layout.ts";
 import type { Area } from "./layout.ts";
@@ -17,7 +17,7 @@ import { validate } from "./schema.ts";
 import { KIND_NAME, actorName, fieldName, quote, quoteValue } from "./text.ts";
 import type {
   Actor, CanvasBox, CanvasDocument, CanvasEdge, CanvasError, CanvasNode, CanvasNote, CanvasObject, Change, Clip,
-  ConflictInfo, Edit, Endpoint, Json, JsonObject, Notice, ObjectKind, Operation, OperationName, PermissionRequest,
+  ConflictInfo, Edit, Endpoint, Json, JsonObject, Layout, Notice, ObjectKind, Operation, OperationName, PermissionRequest,
   Place, Placement, Point, Rect, Size, SubmittedOperation,
 } from "./types.ts";
 
@@ -960,18 +960,18 @@ class Planner {
 
   #arrange(op: OpOf<"arrange">): void {
     if (this.#doc.readonly) throw new Refusal(readOnly("canvas", "整张画布"));
-    const all = op.all === true;
+    const { all = false, layout = "right" } = op;
     if (op.box !== undefined) {
       const { id } = this.#find(op.box, "box", "box");
       const box = this.#get("box", id) as CanvasBox;
       if (box.readonly) throw new Refusal(readOnly(id, `盒子 ${id}`));
       const before = this.#rootRect(id);
-      this.#arrangeInside(box, all);
+      this.#arrangeInside(box, all, layout);
       const hits = this.#rootRects(id).some((other) => overlaps(this.#rootRect(id), other) && !overlaps(before, other));
       if (hits) this.#warnings.push({ code: "box_overlap", op: this.#op, ids: [id], message: `盒子 ${id} 排列后变大，碰到了旁边的对象` });
       return;
     }
-    for (const box of Object.values(this.#doc.boxes)) if (!box.readonly) this.#arrangeInside(box, all);
+    for (const box of Object.values(this.#doc.boxes)) if (!box.readonly) this.#arrangeInside(box, all, layout);
 
     const roots = [...Object.values(this.#doc.boxes), ...nodesIn(this.#doc, null)];
     const movable = roots.filter((item) => !item.readonly && (all || item.at.by !== "user"));
@@ -981,19 +981,19 @@ class Planner {
     const corner = boundsOf(movable.map((item) => this.#rootRect(item.id))) as Rect;
     const moving = new Set(movable.map((item) => item.id));
     const fixed = roots.filter((item) => !moving.has(item.id)).map((item) => this.#rootRect(item.id));
-    this.#spread(movable, links, ROOT_GAP, corner, fixed, (item, point) => {
+    this.#spread(layout, movable, links, ROOT_GAP, corner, fixed, (item, point) => {
       const kind = own(this.#doc.boxes, item.id) ? "box" : "node";
       this.#put(kind, { ...item, at: { box: null, ...point, by: "auto" } } as AnyObject);
     });
   }
 
-  #arrangeInside(box: CanvasBox, all: boolean): void {
+  #arrangeInside(box: CanvasBox, all: boolean, layout: Layout): void {
     const nodes = nodesIn(this.#doc, box.id);
     const movable = nodes.filter((node) => !node.readonly && (all || node.at.by !== "user"));
     const moving = new Set(movable.map((node) => node.id));
     const fixed = nodes.filter((node) => !moving.has(node.id)).map((node) => this.#localRect(node));
     const links = Object.values(this.#doc.edges).map((edge) => [edge.from.id, edge.to.id] as const);
-    this.#spread(movable, links, GAP, { x: BOX_PAD, y: BOX_TOP }, fixed, (node, point) => {
+    this.#spread(layout, movable, links, GAP, { x: BOX_PAD, y: BOX_TOP }, fixed, (node, point) => {
       this.#put("node", { ...node, at: { box: box.id, ...point, by: "auto" } } as AnyObject);
     });
     if (nodes.length === 0) return;
@@ -1005,13 +1005,13 @@ class Planner {
   }
 
   #spread<T extends CanvasBox | CanvasNode>(
-    items: T[], links: (readonly [string, string])[], gap: number, corner: Point, fixed: Rect[], put: (item: T, point: Point) => void,
+    layout: Layout, items: T[], links: (readonly [string, string])[], gap: number, corner: Point, fixed: Rect[], put: (item: T, point: Point) => void,
   ): void {
     const sized = items.map((item) => {
       const { w, h } = this.#rootRect(item.id);
       return { id: item.id, w, h };
     });
-    const spots = arrangeItems(sized, links, gap);
+    const spots = layOut(layout, sized, links, gap);
     const area: Area = { taken: [...fixed], gap, min: corner, right: Infinity };
     items.forEach((item, i) => {
       const { x, y } = spots.get(item.id) as Point;

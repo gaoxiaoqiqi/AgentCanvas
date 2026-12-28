@@ -163,6 +163,35 @@ test("F-12 自动排列：有环能结束，同样输入结果相同，任意图
   }
 });
 
+test("F-12 三种排法：向右、向下跟着连线走，网格不看连线；都不重叠，再排一次不变", async () => {
+  const s = setup();
+  await does(s, user, [
+    { op: "addBox", title: "一", id: "x" }, { op: "addBox", title: "二", id: "y" },
+    ...["a", "b", "c", "d"].map((id) => card(id, { box: "x", size: { w: 100 + 40 * id.length, h: 60 } })), card("e", { box: "y" }),
+    { op: "addEdge", from: "a", to: "b" }, { op: "addEdge", from: "b", to: "c" }, { op: "addEdge", from: "c", to: "d" }, { op: "addEdge", from: "d", to: "e" },
+  ]);
+  const at = (id: string) => rectOf(s.doc(), id);
+  const seen: string[] = [];
+  for (const layout of ["down", "grid", "right"] as const) {
+    await does(s, agent, [{ op: "arrange", all: true, layout }]);
+    assertNoOverlap(s.doc());
+    if (layout === "down") {
+      assert.ok(at("a").y < at("b").y && at("b").y < at("c").y && at("c").y < at("d").y);
+      assert.ok(at("x").y + at("x").h < at("y").y, "boxes too");
+    } else if (layout === "right") {
+      assert.ok(at("a").x < at("b").x && at("b").x < at("c").x && at("x").x + at("x").w < at("y").x);
+    } else {
+      assert.equal(new Set(["a", "b", "c", "d"].map((id) => at(id).y)).size, 2, "two rows");
+    }
+    assert.equal((await does(s, agent, [{ op: "arrange", all: true, layout }])).change, null);
+    seen.push(JSON.stringify(s.doc().nodes));
+  }
+  assert.equal(new Set(seen).size, 3);
+  await does(s, agent, [{ op: "arrange", all: true }]);
+  assert.equal(JSON.stringify(s.doc().nodes), seen[2], "to the right by default");
+  bad(await act(s, agent, [{ op: "arrange", layout: "round" } as unknown as Operation]), "invalid_operation");
+});
+
 test("F-12 很长的链不会撑爆调用栈", () => {
   const items = Array.from({ length: 20000 }, (_, i) => ({ id: `n${i}`, w: 10, h: 10 }));
   assert.equal(arrangeItems(items, items.slice(1).map((item, i) => [`n${i}`, item.id] as const), 5).size, 20000);

@@ -112,6 +112,23 @@ export function menuItems(commands: Commands, { at, kind, ids }: MenuContext, re
   return join(sections);
 }
 
+/** What the button for layouts offers. */
+export function layoutItems(commands: Commands): MenuItem[] {
+  const boxes = Object.values(commands.engine.scene.document.boxes);
+  return join([
+    [
+      { id: "layout:right", label: "从左到右", run: () => commands.arrange("right") },
+      { id: "layout:down", label: "从上到下", run: () => commands.arrange("down") },
+      { id: "layout:grid", label: "网格", run: () => commands.arrange("grid") },
+    ],
+    [{ id: "layout:tidy", label: "只整理没有手动摆过的", run: () => commands.arrange("right", false) }],
+    boxes.length > 0 && commands.can("rename") ? [
+      { id: "collapse-all", label: "收起所有盒子", disabled: boxes.every((box) => box.collapsed), run: () => commands.collapseAll(true) },
+      { id: "open-all", label: "展开所有盒子", disabled: !boxes.some((box) => box.collapsed), run: () => commands.collapseAll(false) },
+    ] : [],
+  ]);
+}
+
 function join(sections: (MenuItem | false | undefined)[][]): MenuItem[] {
   return sections.flatMap((section, i) => section.filter((item) => item !== false && item !== undefined)
     .map((item, j) => (i > 0 && j === 0 ? { ...item, divided: true } : item)))

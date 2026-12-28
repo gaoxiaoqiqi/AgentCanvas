@@ -1,141 +1,113 @@
-// A small plan that a user edits, and an "assistant" that is only a button: no model is called.
-import { useRef, useState, useSyncExternalStore } from "react";
+// Two canvases that a user edits, and an "assistant" that is only a button: no model is called.
+import { useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
-import { createCanvas, createMemorySource, openDocument } from "../../src/core/index.ts";
-import type { Actor, CanvasDocument, Operation } from "../../src/core/index.ts";
-import { CanvasView, ZoomBar, useField } from "../../src/react/index.ts";
-import type { BodyProps, CanvasHandle, DrawShape } from "../../src/react/index.ts";
-import { inOrder, start, total, types } from "./plan.ts";
-import type { Note, Scores, Todo } from "./plan.ts";
+import type { Actor } from "../../src/core/index.ts";
+import { CanvasView, Toolbar, ZoomBar, useControls } from "../../src/react/index.ts";
+import type { CanvasHandle } from "../../src/react/index.ts";
+import { open, samples } from "./store.ts";
+import type { Opened, Sample } from "./store.ts";
+import { types } from "./types.ts";
+import { edgeStyles, views } from "./views.tsx";
 
-const KEY = "agentcanvas-example";
 const me: Actor = { kind: "user", id: "me", name: "我" };
 const assistant: Actor = { kind: "agent", id: "assistant", name: "助手" };
-
-function saved(): CanvasDocument {
-  try {
-    const text = localStorage.getItem(KEY);
-    if (text) return openDocument(JSON.parse(text));
-  } catch (error) {
-    console.warn("存下来的画布打不开，重新开始", error);
-  }
-  return start();
-}
-const source = createMemorySource({ document: saved() });
-const canvas = createCanvas({
-  source, types,
-  canConnect: ({ to }, document) => (document.nodes[to.id]?.type === "todo" && to.item === undefined && document.nodes[to.id]?.readonly
-    ? { allow: false, reason: "这张清单不接受连线" } : true),
-});
-const current = () => source.snapshot().document;
-let saving: ReturnType<typeof setTimeout> | undefined;
-source.subscribe(() => {
-  clearTimeout(saving);
-  saving = setTimeout(() => localStorage.setItem(KEY, JSON.stringify(current())), 300);
-});
-
-function NoteBody({ data, readonly, update }: BodyProps<Note>) {
-  const field = useField("text", data.text ?? "", (text) => update({ data: { text } }));
-  return <textarea {...field} readOnly={readonly} aria-label="便签内容" placeholder="写点什么" className="note" />;
-}
-
-function TodoItem({ id, text, done, props: { readonly, update } }: { id: string; text: string; done: boolean; props: BodyProps<Todo> }) {
-  const field = useField(id, text, (value) => update({ set: { [`items/${id}/text`]: value } }));
-  return (
-    <li data-item-id={id}>
-      <input type="checkbox" checked={done} disabled={readonly} aria-label={`完成：${text}`} onChange={(e) => void update({ set: { [`items/${id}/done`]: e.target.checked } })} />
-      <input {...field} readOnly={readonly} aria-label="事项" />
-      {!readonly && <button type="button" aria-label={`删除：${text}`} onClick={() => void update({ unset: [`items/${id}`] })}>×</button>}
-    </li>
-  );
-}
-const newKey = () => `i${Math.random().toString(36).slice(2, 8)}`;
-function TodoBody(props: BodyProps<Todo>) {
-  const items = inOrder(props.data.items);
-  const add = () => {
-    const last = items.at(-1)?.[1].order ?? "";
-    const item = { order: `${last}m`, text: "新事项" };
-    void props.update(props.data.items ? { set: { [`items/${newKey()}`]: item } } : { data: { items: { [newKey()]: item } } });
-  };
-  return (
-    <>
-      <ul className="todo">{items.map(([id, item]) => <TodoItem key={id} id={id} text={item.text} done={item.done === true} props={props} />)}</ul>
-      {!props.readonly && <button type="button" onClick={add}>加一项</button>}
-    </>
-  );
-}
-
-function ScoresBody({ data, readonly, update }: BodyProps<Scores>) {
-  const rows = inOrder(data.rows);
-  const best = Math.max(...rows.map(([, row]) => total(row)));
-  return (
-    <table className="scores">
-      <thead><tr><th>方案</th><th>时间</th><th>花费</th><th>有趣</th><th>合计</th></tr></thead>
-      <tbody>
-        {rows.map(([id, row]) => (
-          <tr key={id} data-item-id={id}>
-            <td>{row.name}</td>
-            {(["time", "cost", "fun"] as const).map((key) => (
-              <td key={key}>
-                <select value={row[key] ?? ""} disabled={readonly} aria-label={`${row.name}的分数`} onChange={(e) => void update({ set: { [`rows/${id}/${key}`]: Number(e.target.value) } })}>
-                  <option value="" disabled>—</option>
-                  {[0, 1, 2, 3, 4, 5].map((n) => <option key={n}>{n}</option>)}
-                </select>
-              </td>
-            ))}
-            <td><b data-best={total(row) === best ? "" : undefined}>{total(row)}</b></td>
-          </tr>
-        ))}
-      </tbody>
-    </table>
-  );
-}
-const drawGate: DrawShape = (pen, { node, w, h }) => {
-  pen.polygon({ points: [[w / 2, 0], [w, h / 2], [w / 2, h], [0, h / 2]], fill: "status", stroke: "accent" });
-  pen.text({ text: node.title, x: w / 4, y: h / 4, w: w / 2, h: h / 2, bold: true });
-};
-const views = { note: { Body: NoteBody }, todo: { Body: TodoBody }, scores: { Body: ScoresBody }, gate: { draw: drawGate } };
-const edgeStyles = { hint: { dashed: true, color: "#c07a2c" } };
+const LAST = "agentcanvas-example-open";
+const EDGE_NAMES: Record<string, string> = { hint: "参考（虚线）", blocks: "阻塞（红线）" };
 
 /** Something an agent might do. Whoever wants a real one gives a model the same operations. */
-async function assist(round: number): Promise<string> {
-  const { document } = { document: await canvas.document() };
-  const near = document.nodes["options"] ? "options" : Object.keys(document.nodes)[0];
-  const ideas: { say: string; ops: Operation[] }[] = [
-    { say: "补充了一条天气提醒", ops: [{ op: "addNode", type: "note", title: "助手：天气", data: { text: "周六午后可能有雷阵雨，建议上午出发" }, ...(near && { place: { below: near } }) }] },
-    { say: "给打分表加了一个去处", ops: near === "options" ? [{ op: "updateNode", id: "options", set: { [`rows/${newKey()}`]: { order: `c${round}`, name: "植物园", time: 4, cost: 4, fun: 3 } } }] : [] },
-    { say: "整理了位置", ops: [{ op: "arrange" }] },
-  ];
-  const idea = ideas[round % ideas.length] as { say: string; ops: Operation[] };
-  const result = await canvas.submit({ actor: assistant, base: document.version, ops: idea.ops, reason: idea.say });
-  return result.ok ? (result.change ? `助手${idea.say}` : "助手没有可改的") : `助手没有成功：${result.errors[0]?.message}`;
+async function assist({ canvas }: Opened, { ideas }: Sample, round: number): Promise<string> {
+  const idea = ideas[round % ideas.length] as Sample["ideas"][number];
+  const document = await canvas.document();
+  const result = await canvas.submit({ actor: assistant, base: document.version, ops: idea.ops(document), reason: idea.say });
+  return result.ok ? (result.change ? `助手${idea.say}` : "助手看了看，没有可改的") : `助手没有成功：${result.errors[0]?.message}`;
 }
 
-function App() {
-  const document = useSyncExternalStore(source.subscribe, current);
+/** Type part of a title, and the canvas goes there. */
+function Find() {
+  const { commands, document } = useControls();
+  const [text, setText] = useState("");
+  const all = [...Object.values(document.boxes), ...Object.values(document.nodes)];
+  const go = () => {
+    const found = text.trim() === "" ? undefined : (all.find(({ title }) => title === text) ?? all.find(({ title }) => title.includes(text.trim())));
+    if (!found) {
+      if (text.trim() !== "") commands.notify(`没有标题里含“${text.trim()}”的对象`);
+      return;
+    }
+    const box = "type" in found ? document.boxes[found.at.box ?? ""] : undefined;
+    const shown = box?.collapsed ? box.id : found.id; // it cannot be seen in there
+    commands.engine.select([shown]);
+    commands.engine.fit([shown]);
+  };
+  return (
+    <form className="find" onSubmit={(event) => { event.preventDefault(); go(); }}>
+      <input value={text} onChange={(event) => setText(event.target.value)} list="titles" placeholder="查找，回车定位" aria-label="按标题查找" />
+      <datalist id="titles">{all.map(({ id, title }) => <option key={id} value={title} />)}</datalist>
+    </form>
+  );
+}
+
+function More({ hidden, setHidden, dark, setDark, restart }: { hidden: string[]; setHidden(types: string[]): void; dark: boolean; setDark(dark: boolean): void; restart(): void }) {
+  const { commands, document } = useControls();
+  const menu = [
+    ...Object.entries(EDGE_NAMES).map(([type, name]) => ({
+      id: `edges:${type}`, label: `${hidden.includes(type) ? "显示" : "隐藏"}连线：${name}`,
+      run: () => setHidden(hidden.includes(type) ? hidden.filter((other) => other !== type) : [...hidden, type]),
+    })),
+    { id: "theme", label: dark ? "换成浅色" : "换成深色", divided: true, run: () => setDark(!dark) },
+    { id: "lock", label: document.readonly ? "取消整张只读" : "整张画布设为只读", run: () => commands.submit([{ op: "updateCanvas", readonly: !document.readonly }]) },
+    { id: "restart", label: "重新开始", danger: true, divided: true, run: () => { if (confirm("清掉这张画布上的所有改动，重新开始？")) restart(); } },
+  ];
+  return <button type="button" aria-haspopup="menu" onClick={(event) => commands.openMenu(event.currentTarget, menu)}>更多 ▾</button>;
+}
+
+function Example({ sample, choose, restart }: { sample: Sample; choose(key: string): void; restart(): void }) {
+  const [opened] = useState(() => open(sample));
+  const { source, canvas } = opened;
+  const document = useSyncExternalStore(source.subscribe, () => source.snapshot().document);
   const view = useRef<CanvasHandle>(null);
   const [round, setRound] = useState(0);
   const [dark, setDark] = useState(() => matchMedia("(prefers-color-scheme: dark)").matches);
-  const [hints, setHints] = useState(true);
+  const [hidden, setHidden] = useState<string[]>([]);
+  const bar = useRef<HTMLDivElement>(null);
+  const [covered, setCovered] = useState(0); // in a narrow window the bar takes several lines
+  useLayoutEffect(() => {
+    const element = bar.current as HTMLDivElement;
+    const measure = () => setCovered(element.offsetTop + element.offsetHeight);
+    const watch = new ResizeObserver(measure);
+    watch.observe(element);
+    measure();
+    return () => watch.disconnect();
+  }, []);
   return (
     <CanvasView
       ref={view} document={document} canvas={canvas} actor={me} types={types} views={views} edgeStyles={edgeStyles}
-      theme={dark ? "dark" : "light"} hiddenEdgeTypes={hints ? NOTHING : HINTS}
+      theme={dark ? "dark" : "light"} hiddenEdgeTypes={hidden} inset={{ top: covered, bottom: 40 }}
     >
-      <div className="bar">
-        <b>{document.title}</b>
-        <button type="button" onClick={async () => { setRound(round + 1); view.current?.notify(await assist(round)); }}>让助手改一下</button>
-        <button type="button" onClick={() => void view.current?.commands.undo()}>撤销我的上一步</button>
-        <button type="button" onClick={() => setHints(!hints)}>{hints ? "隐藏" : "显示"}虚线</button>
-        <button type="button" onClick={() => setDark(!dark)}>{dark ? "浅色" : "深色"}</button>
-        <button type="button" onClick={() => { if (confirm("清掉所有改动，重新开始？")) { clearTimeout(saving); localStorage.removeItem(KEY); location.reload(); } }}>重新开始</button>
+      <div ref={bar} className="top">
+        <select className="samples" value={sample.key} aria-label="选择示例" onChange={(event) => choose(event.target.value)}>
+          {samples.map(({ key, title }) => <option key={key} value={key}>{title}</option>)}
+        </select>
+        <Toolbar>
+          <button type="button" title="只是模拟，没有调用模型" onClick={async () => { setRound(round + 1); view.current?.notify(await assist(opened, sample, round)); }}>让助手改一下</button>
+          <More hidden={hidden} setHidden={setHidden} dark={dark} setDark={setDark} restart={() => { opened.restart(); restart(); }} />
+        </Toolbar>
+        <Find />
       </div>
-      <p className="help">拖空白移动，滚轮上下移动，Ctrl 加滚轮缩放。拖标题栏移动卡片，从卡片边上的圆点拉出连线，Shift 拖空白框选，右键看更多。</p>
+      <p className="help">工具栏里的节点点一下就添加，也可以拖到画布上。拖空白移动画布，Ctrl 加滚轮缩放，Shift 拖空白框选，右键看更多。</p>
       <div className="zoom"><ZoomBar /></div>
     </CanvasView>
   );
 }
-const NOTHING: string[] = [];
-const HINTS = ["hint"];
+
+function App() {
+  const [open_, setOpen] = useState(() => ({ key: localStorage.getItem(LAST) ?? "", times: 0 }));
+  const sample = samples.find(({ key }) => key === open_.key) ?? (samples[0] as Sample);
+  return (
+    <Example
+      key={`${sample.key} ${open_.times}`} sample={sample} restart={() => setOpen({ key: sample.key, times: open_.times + 1 })}
+      choose={(key) => { localStorage.setItem(LAST, key); setOpen({ key, times: open_.times }); }}
+    />
+  );
+}
 
 createRoot(document.getElementById("app") as HTMLElement).render(<App />);

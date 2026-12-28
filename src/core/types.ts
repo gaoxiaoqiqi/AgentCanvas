@@ -209,6 +209,12 @@ interface Creating {
   ref?: string;
 }
 
+/**
+ * How `arrange` lays things out: along the edges from left to right (the default) or from top to
+ * bottom, or in a grid that takes no notice of the edges.
+ */
+export type Layout = "right" | "down" | "grid";
+
 /** A detached copy of some objects, as produced by `copy`. */
 export interface Clip {
   boxes: CanvasBox[];
@@ -282,7 +288,7 @@ export type Operation =
   | ({ op: "addNote"; text: string; on?: string; replyTo?: string } & Creating)
   | { op: "updateNote"; id: string; text?: string; resolved?: boolean }
   | { op: "removeNote"; id: string }
-  | { op: "arrange"; box?: string; all?: boolean }
+  | { op: "arrange"; box?: string; all?: boolean; layout?: Layout }
   | ({ op: "duplicate"; ids: string[]; box?: string | null } & Placing)
   | ({ op: "paste"; clip: Clip; box?: string | null } & Placing);
 

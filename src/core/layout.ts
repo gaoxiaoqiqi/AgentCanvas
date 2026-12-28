@@ -1,4 +1,4 @@
-import type { Place, Point, Rect, Size } from "./types.ts";
+import type { Layout, Place, Point, Rect, Size } from "./types.ts";
 
 /** Distances the automatic placement keeps. */
 export const GAP = 32;
@@ -126,6 +126,15 @@ export function besideAnchor(side: keyof Place, anchor: Rect, { w, h }: Size, ar
 
 export interface Item extends Size {
   id: string;
+}
+
+/** Places items as a layout wants them. */
+export function layOut(layout: Layout, items: readonly Item[], links: readonly (readonly [string, string])[], gap: number): Map<string, Point> {
+  if (layout === "right") return arrangeItems(items, links, gap);
+  if (layout === "grid") return arrangeItems(items, [], gap);
+  // Downwards is the same with the two axes exchanged.
+  const turned = arrangeItems(items.map(({ id, w, h }) => ({ id, w: h, h: w })), links, gap);
+  return new Map([...turned].map(([id, { x, y }]) => [id, { x: y, y: x }]));
 }
 
 /**

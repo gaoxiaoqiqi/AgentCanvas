@@ -13,6 +13,7 @@ import { rectOf } from "./scene.ts";
 export interface LayerHandle {
   notify(message: string): void;
   rename(id: string): void;
+  openMenu(button: HTMLElement, items: MenuItem[]): void;
 }
 
 interface Props {
@@ -26,7 +27,7 @@ interface Props {
 const SHOWN_FOR = 5000;
 
 export function Layer({ root, commands, document, menu, handle }: Props): ReactNode {
-  const [opened, setOpened] = useState<{ at: Point; items: MenuItem[] }>();
+  const [opened, setOpened] = useState<{ at: Point; items: MenuItem[]; button?: HTMLElement }>();
   const [renaming, setRenaming] = useState<string>();
   const [messages, setMessages] = useState<{ key: number; text: string }[]>([]);
   const tip = useRef<HTMLDivElement>(null);
@@ -43,10 +44,14 @@ export function Layer({ root, commands, document, menu, handle }: Props): ReactN
     if (commands.locked(id)) notify("这里是只读的");
     else if (commands.nameOf(id) !== undefined) setRenaming(id);
   }, [commands, notify]);
+  const openMenu = useCallback((button: HTMLElement, items: MenuItem[]) => {
+    const [place, frame] = [button.getBoundingClientRect(), (root.current as HTMLElement).getBoundingClientRect()];
+    setOpened((old) => (old?.button === button ? undefined : { at: { x: place.left - frame.left, y: place.bottom - frame.top + 6 }, items, button }));
+  }, [root]);
   useLayoutEffect(() => {
-    handle.current = { notify, rename };
+    handle.current = { notify, rename, openMenu };
     return () => { handle.current = null; };
-  }, [handle, notify, rename]);
+  }, [handle, notify, openMenu, rename]);
 
   useEffect(() => {
     const element = root.current;
@@ -92,25 +97,31 @@ export function Layer({ root, commands, document, menu, handle }: Props): ReactN
   );
 }
 
-function Menu({ at, items, commands, close }: { at: Point; items: MenuItem[]; commands: Commands; close(refocus: boolean): void }): ReactNode {
+function Menu({ at, items, button, commands, close }: { at: Point; items: MenuItem[]; button?: HTMLElement; commands: Commands; close(refocus: boolean): void }): ReactNode {
   const list = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const element = list.current as HTMLDivElement;
     const { view } = commands.engine;
     const x = Math.max(4, Math.min(at.x, view.w - element.offsetWidth - 4));
-    const y = Math.max(4, Math.min(at.y, view.h - element.offsetHeight - 4));
+    // Above the button if there is no room below it: it has to stay in reach.
+    const above = button && at.y + element.offsetHeight + 4 > view.h ? at.y - button.offsetHeight - 12 - element.offsetHeight : at.y;
+    const y = Math.max(4, Math.min(above, view.h - element.offsetHeight - 4));
     element.style.transform = `translate(${x}px, ${y}px)`;
     element.querySelector<HTMLElement>("button:not(:disabled)")?.focus({ preventScroll: true });
-  }, [at, commands]);
+  }, [at, button, commands]);
   useEffect(() => {
-    const outside = (event: Event) => { if (!list.current?.contains(event.target as Node)) close(false); };
+    const outside = (event: Event) => {
+      const target = event.target as Node;
+      // The button that has opened the menu closes it itself, when it is clicked.
+      if (!list.current?.contains(target) && !button?.contains(target)) close(false);
+    };
     window.addEventListener("pointerdown", outside, true);
     const stop = commands.engine.subscribeCamera(() => close(true));
     return () => {
       window.removeEventListener("pointerdown", outside, true);
       stop();
     };
-  }, [close, commands]);
+  }, [button, close, commands]);
   return (
     <div
       ref={list} className="ac-menu ac-controls" role="menu" onContextMenu={(event) => event.preventDefault()}

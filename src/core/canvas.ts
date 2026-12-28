@@ -169,6 +169,13 @@ export class Canvas {
     return this.#step("redo", request);
   }
 
+  /** Whether the actor has a step to undo and one to redo, for buttons. */
+  async steps(actor: Actor): Promise<{ undo: boolean; redo: boolean }> {
+    const document = await this.#source.read.document();
+    const [undo, redo] = await Promise.all([nextToUndo, nextToRedo].map((pick) => this.#search(document, (changes) => pick(changes, actor))));
+    return { undo: undo?.change !== undefined, redo: redo?.change !== undefined };
+  }
+
   #step(mode: "undo" | "redo", request: StepRequest): Promise<SubmitResult> {
     return this.#write(request.actor, {}, undefined, async (document) => {
       const errors = stepErrors(request);
