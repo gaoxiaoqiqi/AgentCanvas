@@ -29,12 +29,26 @@ export const STYLE = `
 }
 /* Hidden by moving them away, which costs next to nothing. Properties that children inherit, such as
    pointer-events, would have the style of every element in every card worked out anew. */
-.ac-content[data-form="summary"] > .ac-card:not([data-editing]), .ac-card[data-waiting] { translate: 0 -9999999px; }
+.ac-content[data-form="summary"] > :is(.ac-card:not([data-editing]), .ac-box-bar), .ac-card[data-waiting] { translate: 0 -9999999px; }
 /* Nor drawn yet: that would be for a zoom of 1. */
 .ac-card[data-waiting] { opacity: 0; }
 /* With the hint the browser moves and scales the pictures it has, and would never draw them sharp again. */
-.ac-sheet[data-fresh], .ac-card[data-fresh] { will-change: auto; }
+.ac-sheet[data-fresh], .ac-card[data-fresh], .ac-box-bar[data-fresh] { will-change: auto; }
 .ac-card-title { cursor: grab; padding: 8px 12px 4px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ac-card-bar { display: flex; align-items: center; flex: none; }
+.ac-card-bar > .ac-card-title { flex: 1; min-width: 0; }
+.ac-card-head { display: flex; align-items: center; gap: 4px; flex: none; max-width: calc(100% - 56px); box-sizing: border-box; padding: 4px 8px 0 0; overflow: hidden; cursor: auto; }
+.ac-box-bar { position: absolute; contain: layout style; transform: translateZ(0); will-change: transform; pointer-events: none; }
+.ac-box-bar > div { position: absolute; right: 12px; top: 15px; display: flex; gap: 4px; }
+.ac-box-bar > div + div { top: auto; bottom: 11px; }
+.ac-box-bar button {
+  box-sizing: border-box; height: 28px; padding: 0 4px; border: 1px solid transparent; border-radius: 6px; background: none; color: var(--ac-text);
+  font: 13px/18px var(--ac-font); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; pointer-events: auto;
+}
+.ac-box-bar svg { display: block; width: 16px; margin: auto; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.ac-box-bar button:not([aria-expanded]) { border-color: var(--ac-card-border); background: var(--ac-card); }
+.ac-box-bar button:is(:hover, :focus-visible):not(:disabled) { background: var(--ac-status); }
+.ac-box-bar button:disabled { opacity: 0.45; cursor: default; }
 .ac-card-body { padding: 0 12px 10px; user-select: text; cursor: auto; }
 .agentcanvas[data-cursor="pointer"] { cursor: pointer; }
 .agentcanvas[data-cursor="grab"] { cursor: grab; }

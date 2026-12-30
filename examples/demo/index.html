@@ -31,6 +31,8 @@
     .sum { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding-top: 6px; font-size: 13px; color: var(--ac-muted); }
     .sum .amount { width: 56px; }
     .sum [data-over] { color: var(--ac-danger); }
+    .ac-card .tick { padding: 0 6px; color: var(--ac-muted); }
+    .ac-card .tick[aria-pressed="true"] { color: #fff; background: #3f9d63; border-color: #3f9d63; }
     .task { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; }
     .task > * { min-width: 0; box-sizing: border-box; }
     .task > .wide { grid-column: 1 / -1; }

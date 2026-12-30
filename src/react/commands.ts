@@ -11,7 +11,7 @@ import { rectOf } from "./scene.ts";
 
 /** What users can do. A host can turn off each of them. */
 export type Feature =
-  | "select" | "move" | "resize" | "create" | "remove" | "connect" | "rename" | "undo" | "copy" | "arrange" | "menu" | "keyboard";
+  | "select" | "move" | "resize" | "create" | "remove" | "connect" | "rename" | "collapse" | "lock" | "undo" | "copy" | "arrange" | "menu" | "keyboard";
 
 export interface CommandOptions {
   /** Without it the canvas can only be looked at. */
@@ -165,6 +165,13 @@ export class Commands {
     if (!result?.ok || !result.change) return;
     await this.#shown(result.version);
     this.engine.fit();
+  }
+
+  /** Collapses a box, or opens it if it is collapsed. Resolves once that can be seen. */
+  async collapse(id: string): Promise<void> {
+    const box = this.engine.scene.document.boxes[id];
+    const result = await this.submit(box ? [{ op: "updateBox", id, collapsed: !box.collapsed }] : []);
+    if (result?.ok) await this.#shown(result.version);
   }
 
   /** Collapses or opens all boxes that are not read-only. */

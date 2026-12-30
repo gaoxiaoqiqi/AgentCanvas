@@ -2,8 +2,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { NodeTypes } from "../src/core/nodes.ts";
+import type { CanvasBox } from "../src/core/types.ts";
 import { fitRect, originOnScreen, toCanvas, zoomAt } from "../src/react/camera.ts";
 import { BatchSize, DEFAULT_FORMS, nextMode } from "../src/react/forms.ts";
+import { COLLAPSE, buttonsOf, looksOf } from "../src/react/boxes.ts";
+import type { BoxLook } from "../src/react/boxes.ts";
 import { buildScene, cut, route } from "../src/react/scene.ts";
 import { build } from "./view-helpers.ts";
 
@@ -67,3 +70,47 @@ test("截断文字不切开字符", () => {
   assert.ok(text.endsWith("…") && !/[\ud800-\udbff](?![\udc00-\udfff])/.test(text));
 });
 
+
+/** A document with one box and two nodes in it. */
+function boxed(collapsed: boolean) {
+  const { document, type } = build(2);
+  const box: CanvasBox = { id: "b", title: "盒子", at: { x: 0, y: 0, box: null, by: "user" }, size: { w: 400, h: 150, by: "user" }, collapsed };
+  const nodes = Object.fromEntries(Object.values(document.nodes).map((node) => [node.id, { ...node, at: { ...node.at, box: "b" } }]));
+  return { document: { ...document, nodes, boxes: { b: box } }, types: new NodeTypes([type]), box };
+}
+
+test("盒子的附加显示：没有变化时场景里仍是原来的盒子，也不写进文档", () => {
+  const { document, types, box } = boxed(false);
+  const view = (text: string) => looksOf(document, (_, { count, nodes }) => ({ status: { text: `${text} ${count} ${nodes.length}` }, actions: [{ id: "a", label: "做", run: () => text }] }));
+  const scene = (text: string, previous?: ReturnType<typeof buildScene>) => buildScene(document, types, previous, new Set(), { looks: view(text), collapsible: true });
+  const first = scene("好");
+  assert.equal(first.boxes.get("b")?.look.status?.text, "好 2 2");
+  assert.equal(scene("好", first).boxes.get("b"), first.boxes.get("b"), "a new function that says the same");
+  assert.notEqual(scene("坏", first).boxes.get("b"), first.boxes.get("b"));
+  assert.equal(first.boxes.get("b")?.box, box);
+});
+
+test("收起的盒子：行数决定高度，最多四行，不超过原来的高度；不给内容时写明节点数", () => {
+  const height = (look: BoxLook) => {
+    const { document, types } = boxed(true);
+    const { rect, lines } = buildScene(document, types, undefined, new Set(), { looks: new Map([["b", look]]), collapsible: true }).boxes.get("b") ?? assert.fail();
+    return [rect.h, lines.length, lines[0]];
+  };
+  assert.deepEqual(height({}), [84, 1, "已收起，2 个节点"]);
+  assert.deepEqual(height({ collapsed: { lines: ["甲", "乙", "丙"] } }), [136, 3, "甲"]);
+  assert.deepEqual(height({ collapsed: { lines: ["甲", "乙", "丙", "丁", "戊"] } }), [150, 4, "甲"]);
+});
+
+test("盒子的按钮：放不下的不显示，收起按钮总在；一个盒子出错不影响别的", (t) => {
+  const { document, box } = boxed(false);
+  const actions = ["一个很长的按钮", "又一个很长的按钮", "第三个很长的按钮"].map((label, i) => ({ id: `${i}`, label, run: () => undefined }));
+  const shown = (width: number, collapsible = true) => buttonsOf({ actions }, box, width, collapsible).map(({ id }) => id);
+  assert.deepEqual(shown(800), ["0", "1", "2", COLLAPSE]);
+  assert.deepEqual(shown(400), ["0", COLLAPSE]);
+  assert.deepEqual(shown(160), [COLLAPSE]);
+  assert.deepEqual(shown(160, false), []);
+  t.mock.method(console, "error", () => undefined);
+  const two = { ...document, boxes: { b: box, c: { ...box, id: "c" } } };
+  const looks = looksOf(two, ({ id }) => { if (id === "b") throw new Error("坏了"); return { status: { text: "好" } }; });
+  assert.deepEqual([...looks.keys()], ["c"]);
+});

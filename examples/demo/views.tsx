@@ -53,6 +53,16 @@ function TaskBody({ node, data, readonly, update }: BodyProps<Task>) {
   );
 }
 
+/** Beside the title, where it does not scroll away. */
+function TaskHeader({ node, data: { status }, readonly, update }: BodyProps<Task>) {
+  const done = status === "done";
+  return (
+    <button type="button" className="tick" disabled={readonly} aria-pressed={done} title={done ? "还没完成" : "标为完成"} aria-label={`${node.title}：${done ? "还没完成" : "标为完成"}`}
+      onClick={() => void update({ data: { status: done ? "doing" : "done" } })}
+    >✓</button>
+  );
+}
+
 function ScoresBody(props: BodyProps<Scores>) {
   const { data, readonly, update } = props;
   const rows = inOrder(data.rows);
@@ -170,11 +180,11 @@ const drawProgress: DrawShape = (pen, { node, computed, w, h }) => {
 
 const tintOfTask = ({ status = "todo" }: Task) => STATUS_COLOR[status];
 export const views: Record<string, NodeView> = {
-  note: { Body: NoteBody, tint: ({ color = "yellow" }: Note) => COLORS[color].value }, todo: { Body: TodoBody }, task: { Body: TaskBody, tint: tintOfTask },
+  note: { Body: NoteBody, tint: ({ color = "yellow" }: Note) => COLORS[color].value }, todo: { Body: TodoBody }, task: { Body: TaskBody, Header: TaskHeader, tint: tintOfTask, border: ({ status }: Task) => (status === "blocked" ? STATUS_COLOR.blocked : undefined) },
   image: { Body: ImageBody }, file: { Body: FileBody }, link: { Body: LinkBody }, table: { Body: TableBody }, map: { Body: MapBody }, mindmap: { Body: MindBody },
   person: { Body: PersonBody, tint: ({ color = "blue" }: Person) => COLORS[color].value }, timeline: { draw: drawTimeline },
   vote: { Body: VoteBody }, scores: { Body: ScoresBody }, gate: { draw: drawGate },
-  budget: { Body: BudgetBody }, metric: { Body: MetricBody }, chart: { draw: drawChart }, progress: { draw: drawProgress },
+  budget: { Body: BudgetBody, border: (data: Budget) => (data.limit !== undefined && sums(data).plan > data.limit ? "#d0613a" : undefined) }, metric: { Body: MetricBody }, chart: { draw: drawChart }, progress: { draw: drawProgress },
 };
 /** `active` and `inactive`: the ways out of a question that has been answered. */
 export const edgeStyles: Record<string, EdgeStyle> = {

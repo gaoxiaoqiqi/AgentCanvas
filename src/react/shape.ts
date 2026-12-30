@@ -123,10 +123,15 @@ export function wrap(text: string, width: number, most: number): string[] {
   return [...lines.slice(0, most - 1), `${last.join("")}…`];
 }
 
+/** Whether a colour of the theme or any other; `fallback` for one that does not exist. */
+export function colorOf(wanted: ShapeColor | undefined, theme: Theme, fallback: string): string {
+  if (wanted === undefined) return fallback;
+  return Object.hasOwn(theme, wanted) ? theme[wanted as keyof Theme] : CSS.supports("color", wanted) ? wanted : fallback;
+}
+
 /** Draws at `rect`, on a canvas whose unit is the canvas unit. Nothing gets far beyond the node. */
 export function paintShape(ctx: CanvasRenderingContext2D, marks: readonly Mark[], rect: Rect, theme: Theme, zoom: number): void {
-  // An unknown colour is ignored by the canvas, so there has to be a sensible one before it.
-  const color = (wanted: ShapeColor, fallback: string) => (Object.hasOwn(theme, wanted) ? theme[wanted as keyof Theme] : (CSS.supports("color", wanted) ? wanted : fallback));
+  const color = (wanted: ShapeColor, fallback: string) => colorOf(wanted, theme, fallback);
   ctx.save();
   ctx.beginPath();
   ctx.rect(rect.x - SPILL, rect.y - SPILL, rect.w + 2 * SPILL, rect.h + 2 * SPILL);

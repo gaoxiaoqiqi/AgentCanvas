@@ -1,6 +1,8 @@
 import type { NodeTypes } from "../core/nodes.ts";
 import type { CanvasDocument, Point, Rect, Size } from "../core/types.ts";
-import { boundsOf } from "../core/layout.ts";
+import { boundsOf, overlaps } from "../core/layout.ts";
+import { NO_LOOKS, lookOf, sameLook } from "./boxes.ts";
+import type { BoxLook, Looks } from "./boxes.ts";
 import { clampZoom, fitRect, originOnScreen, toCanvas, viewRect, zoomAt } from "./camera.ts";
 import type { Camera } from "./camera.ts";
 import { draftRect, liftedBy } from "./draft.ts";
@@ -10,9 +12,9 @@ import type { FormOptions } from "./forms.ts";
 import { streamOf } from "./hit.ts";
 import type { Handles } from "./hit.ts";
 import { Painter } from "./painter.ts";
-import type { EdgeStyle, Frame, Tint } from "./painter.ts";
+import type { CardColors, EdgeStyle, Frame } from "./painter.ts";
 import { buildScene, nodesInArea } from "./scene.ts";
-import type { Scene, SceneNode } from "./scene.ts";
+import type { Scene, SceneBox, SceneNode } from "./scene.ts";
 import type { DrawShape } from "./shape.ts";
 import { readTheme } from "./theme.ts";
 import type { Theme } from "./theme.ts";
@@ -26,7 +28,7 @@ export interface EngineOptions {
   forms?: Partial<FormOptions>;
   /** How nodes of a type are drawn if they are not cards. */
   shapeOf?(type: string): DrawShape | undefined;
-  tintOf?(type: string): Tint | undefined;
+  colorsOf?: CardColors;
   onMeasure?(sizes: Record<string, Size>): void;
   onCamera?(camera: Camera): void;
 }
@@ -74,6 +76,10 @@ export class Engine {
   #theme: Theme | undefined;
   #scene: Scene;
   #nextDocument: CanvasDocument | undefined;
+  /** The scene of what comes next, once somebody has asked for it. */
+  #nextScene: Scene | undefined;
+  #looks: Looks = NO_LOOKS;
+  #collapsible = false;
   #camera: Camera = { x: 0, y: 0, zoom: 1 };
   /** The camera for which the cards are laid out on the sheet, and the one the canvases were painted for. */
   #laid: Camera | undefined;
@@ -115,6 +121,11 @@ export class Engine {
   readonly #listListeners = new Set<() => void>();
   readonly #cardListeners = new Map<string, Set<() => void>>();
   readonly #elements = new Map<string, HTMLElement>();
+  /** The boxes whose buttons are mounted. They come and go like cards, but there are few of them. */
+  #bars: readonly SceneBox[] = [];
+  readonly #barListeners = new Set<() => void>();
+  readonly #barElements = new Map<string, HTMLElement>();
+  #shiftedBars = new Set<string>();
   #sizes: ResizeObserver | undefined;
   #measured: Record<string, Size> = {};
 
@@ -130,7 +141,7 @@ export class Engine {
   constructor(options: EngineOptions) {
     this.#options = options;
     this.#forms = { ...DEFAULT_FORMS, ...options.forms };
-    this.#painter = new Painter(options.types, options.edgeStyles ?? {}, options.shapeOf, options.tintOf);
+    this.#painter = new Painter(options.types, options.edgeStyles ?? {}, options.shapeOf, options.colorsOf);
     this.#scene = buildScene(options.document, options.types);
   }
 
@@ -179,7 +190,27 @@ export class Engine {
 
   setDocument(document: CanvasDocument): void {
     if (document === (this.#nextDocument ?? this.#scene.document)) return;
+    this.#rebuild(document);
+  }
+
+  /** What the host shows on boxes, and whether users may collapse them. */
+  setLooks(looks: Looks, collapsible: boolean): void {
+    const old = this.#looks;
+    this.#looks = looks;
+    const same = collapsible === this.#collapsible && (old === looks
+      || (old.size === looks.size && [...looks].every(([id, look]) => sameLook(look, lookOf(old, id)))));
+    this.#collapsible = collapsible;
+    if (!same) this.#rebuild();
+  }
+
+  /** With what its buttons do at present. */
+  lookOf(id: string): BoxLook {
+    return lookOf(this.#looks, id);
+  }
+
+  #rebuild(document = this.#nextDocument ?? this.#scene.document): void {
     this.#nextDocument = document;
+    this.#nextScene = undefined;
     this.#request();
   }
 
@@ -290,8 +321,7 @@ export class Engine {
   hideEdges(types: readonly string[]): void {
     if (types.length === this.#hidden.size && types.every((type) => this.#hidden.has(type))) return;
     this.#hidden = new Set(types);
-    this.#nextDocument ??= this.#scene.document;
-    this.#request();
+    this.#rebuild();
   }
 
   /** Shows a gesture that has not been written yet. */
@@ -343,6 +373,19 @@ export class Engine {
 
   card(id: string): SceneNode | undefined {
     return this.#scene.nodes.get(id);
+  }
+
+  readonly subscribeBars = (listener: () => void): (() => void) => {
+    this.#barListeners.add(listener);
+    return () => this.#barListeners.delete(listener);
+  };
+
+  readonly bars = (): readonly SceneBox[] => this.#bars;
+
+  observeBar(id: string, element: HTMLElement): () => void {
+    this.#barElements.set(id, element);
+    this.#refresh(element);
+    return () => void this.#barElements.delete(id);
   }
 
   /** Called by a card with its element, so that its natural size can be measured. */
@@ -408,7 +451,9 @@ export class Engine {
       this.#lifted = lifted;
     }
     const more = this.#updateCards(changed, interval);
+    this.#updateBars();
     this.#shiftCards();
+    this.#shiftBars();
     if (this.#dirty.size || (!this.#moving && this.#camera !== this.#painted) || !this.#covered()) this.#dirty.base = true;
     if (this.#dirty.base) this.#painted = this.#camera;
     this.#place(layers);
@@ -460,7 +505,10 @@ export class Engine {
     // Laying out anew paints every card, so it waits for the end of the gesture, and for cards to be seen.
     const seen = this.#form === "full" || this.#editing !== undefined;
     if (!this.#laid || (!this.#moving && ((seen && this.#laid.zoom !== camera.zoom) || far))) {
-      if (this.#laid && this.#laid.zoom !== camera.zoom) this.#dull = this.#byView(this.#cards);
+      if (this.#laid && this.#laid.zoom !== camera.zoom) {
+        this.#dull = this.#byView(this.#cards);
+        for (const bar of this.#barElements.values()) this.#refresh(bar);
+      }
       this.#laid = camera;
       setTransform(content, at.x, at.y, camera.zoom);
     }
@@ -519,7 +567,8 @@ export class Engine {
   }
 
   #latestScene(): Scene {
-    return this.#nextDocument ? buildScene(this.#nextDocument, this.#options.types, this.#scene, this.#hidden) : this.#scene;
+    if (!this.#nextDocument) return this.#scene;
+    return (this.#nextScene ??= buildScene(this.#nextDocument, this.#options.types, this.#scene, this.#hidden, { looks: this.#looks, collapsible: this.#collapsible }));
   }
 
   /** Brings in a new document. Returns the mounted cards that look different now. */
@@ -527,9 +576,14 @@ export class Engine {
     if (!this.#nextDocument) return [];
     const old = this.#scene;
     this.#scene = this.#latestScene();
-    this.#nextDocument = undefined;
+    this.#nextDocument = this.#nextScene = undefined;
     this.#dirty.base = this.#dirty.overlay = true;
     const { nodes, boxes, document } = this.#scene;
+    // The pointer has not moved, but there is nothing to grab any more.
+    if (boxes.get(this.#handles.corner ?? "")?.box.collapsed) {
+      const { corner: _, ...others } = this.#handles;
+      this.#handles = others;
+    }
     const left = this.#selected.filter((id) => nodes.has(id) || boxes.has(id) || Object.hasOwn(document.edges, id));
     if (left.length < this.#selected.length) this.select(left);
     else this.#light();
@@ -589,6 +643,25 @@ export class Engine {
     return this.#waiting.size > 0 || missing.length > 0 || (!this.#moving && idle.length > 4);
   }
 
+  /** Mounts the buttons of the boxes around the view, once it rests. */
+  #updateBars(): void {
+    const { boxes } = this.#scene;
+    const still = !this.#moving && this.#form === "full" && this.#view.w > 0;
+    const area = viewRect(this.#camera, this.#view, KEEP_MARGIN);
+    const near = still ? [...boxes.values()].filter(({ rect }) => overlaps(rect, area)) : this.#bars.flatMap(({ id }) => boxes.get(id) ?? []);
+    const bars = near.filter(({ buttons, foot }) => buttons.length > 0 || foot);
+    if (bars.length === this.#bars.length && bars.every((bar, i) => bar === this.#bars[i])) return;
+    const root = this.#layers?.root;
+    const changed = bars.filter((bar) => !this.#bars.includes(bar));
+    const focused = document.activeElement?.closest(".ac-box-bar");
+    this.#bars = bars;
+    this.stats.commits++;
+    this.#options.commit(() => { for (const listener of this.#barListeners) listener(); });
+    for (const { id } of changed) this.#refresh(this.#barElements.get(id));
+    // A button may take itself away; the keyboard must not be lost with it.
+    if (focused && root && document.activeElement === document.body) root.focus({ preventScroll: true });
+  }
+
   /** Shows the cards mounted in the frame before, so that one frame does not both build and draw them. */
   #reveal(): void {
     if (this.#waiting.size === 0) return;
@@ -635,6 +708,22 @@ export class Engine {
       card.setAttribute("data-sized", "");
     }
     this.#shifted = new Set(held);
+  }
+
+  /** The same for the buttons of boxes. */
+  #shiftBars(): void {
+    const held = new Set([...this.#barElements.keys()].filter((id) => this.#lifted.has(id)));
+    for (const id of new Set([...held, ...this.#shiftedBars])) {
+      const [bar, rect] = [this.#barElements.get(id), draftRect(this.#scene, this.#draft, id) ?? this.#scene.boxes.get(id)?.rect];
+      if (!bar || !rect) continue;
+      bar.style.left = `${rect.x}px`;
+      bar.style.top = `${rect.y}px`;
+      bar.style.width = `${rect.w}px`;
+      bar.style.height = `${rect.h}px`;
+      bar.style.zIndex = held.has(id) ? "1" : "";
+      if (!held.has(id)) this.#refresh(bar);
+    }
+    this.#shiftedBars = held;
   }
 
   // --- editing and measuring --------------------------------------------------------------

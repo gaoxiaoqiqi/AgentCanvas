@@ -1,11 +1,12 @@
 // Three canvases that a user edits, and an "assistant" that is only a button: no model is called.
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { DragEvent } from "react";
 import { createRoot } from "react-dom/client";
 import type { Actor, Point } from "../../src/core/index.ts";
 import { CanvasView, Toolbar, ZoomBar, useControls } from "../../src/react/index.ts";
-import type { CanvasHandle, Commands } from "../../src/react/index.ts";
+import type { BoxView, CanvasHandle, Commands } from "../../src/react/index.ts";
 import { contentOf } from "./assets.ts";
+import { lookOfBox, reveal } from "./boxes.ts";
 import { menuFor } from "./menu.ts";
 import { Page } from "./parts.tsx";
 import { open, samples } from "./store.ts";
@@ -108,6 +109,7 @@ function Example({ sample, choose, restart }: { sample: Sample; choose(key: stri
     locate: (id: string) => { if (view.current) locate(view.current.commands, id); },
     notify: (message: string) => view.current?.notify(message),
   }), []);
+  const boxView = useCallback<BoxView>((box, info) => lookOfBox(box, info, (id) => { if (view.current) void reveal(view.current.commands, id); }), []);
   const dropping = {
     onDragOver: (event: DragEvent) => { if (event.dataTransfer.types.includes("Files")) event.preventDefault(); },
     onDrop: (event: DragEvent) => {
@@ -122,7 +124,7 @@ function Example({ sample, choose, restart }: { sample: Sample; choose(key: stri
     <Page value={page}>
       <div className="whole" {...dropping}>
         <CanvasView
-          ref={view} document={document} canvas={canvas} actor={me} types={types} views={views} edgeStyles={edgeStyles}
+          ref={view} document={document} canvas={canvas} actor={me} types={types} views={views} boxView={boxView} edgeStyles={edgeStyles}
           theme={dark ? "dark" : "light"} hiddenEdgeTypes={hidden} inset={{ top: covered, bottom: 40 }}
           menu={(items, context) => (view.current ? menuFor(view.current.commands, items, context) : items)}
         >

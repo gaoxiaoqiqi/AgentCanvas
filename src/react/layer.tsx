@@ -2,6 +2,8 @@
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { ReactNode, RefObject } from "react";
 import type { CanvasDocument, Point } from "../core/types.ts";
+import { lookOf } from "./boxes.ts";
+import type { Looks } from "./boxes.ts";
 import type { Commands } from "./commands.ts";
 import type { Hit } from "./hit.ts";
 import { Input } from "./input.ts";
@@ -20,13 +22,14 @@ interface Props {
   root: RefObject<HTMLDivElement | null>;
   commands: Commands;
   document: CanvasDocument;
+  looks: Looks;
   menu: ((items: MenuItem[], context: MenuContext) => MenuItem[]) | undefined;
   handle: RefObject<LayerHandle | null>;
 }
 
 const SHOWN_FOR = 5000;
 
-export function Layer({ root, commands, document, menu, handle }: Props): ReactNode {
+export function Layer({ root, commands, document, looks, menu, handle }: Props): ReactNode {
   const [opened, setOpened] = useState<{ at: Point; items: MenuItem[]; button?: HTMLElement }>();
   const [renaming, setRenaming] = useState<string>();
   const [messages, setMessages] = useState<{ key: number; text: string }[]>([]);
@@ -86,7 +89,7 @@ export function Layer({ root, commands, document, menu, handle }: Props): ReactN
 
   return (
     <>
-      <ObjectList commands={commands} document={document} />
+      <ObjectList commands={commands} document={document} looks={looks} />
       <div className="ac-layer">
         <div ref={tip} className="ac-tip" hidden />
         {renaming !== undefined && <Rename key={renaming} id={renaming} commands={commands} done={finish} />}
@@ -190,7 +193,7 @@ function Rename({ id, commands, done }: { id: string; commands: Commands; done(i
 }
 
 /** The canvas is a picture to a screen reader. This list says what is on it, and takes the keyboard focus. */
-const ObjectList = memo(function ObjectList({ commands, document }: { commands: Commands; document: CanvasDocument }) {
+const ObjectList = memo(function ObjectList({ commands, document, looks }: { commands: Commands; document: CanvasDocument; looks: Looks }) {
   const { engine } = commands;
   const selected = useSyncExternalStore(engine.subscribeSelection, () => engine.selected, () => engine.selected);
   const chosen = useMemo(() => new Set(selected), [selected]);
@@ -203,7 +206,11 @@ const ObjectList = memo(function ObjectList({ commands, document }: { commands: 
       className="ac-list" role="listbox" tabIndex={0} aria-multiselectable aria-label={document.title || "画布"}
       aria-activedescendant={known ? name(first) : undefined}
     >
-      {Object.values(boxes).map(({ id, title }) => <div key={id} id={name(id)} role="option" aria-selected={chosen.has(id)}>盒子：{title}</div>)}
+      {Object.values(boxes).map(({ id, title, collapsed }) => (
+        <div key={id} id={name(id)} role="option" aria-selected={chosen.has(id)}>
+          盒子：{[title, lookOf(looks, id).status?.text, collapsed && "已收起"].filter(Boolean).join("，")}
+        </div>
+      ))}
       {Object.values(nodes).map(({ id, title, type, at }) => (
         <div key={id} id={name(id)} role="option" aria-selected={chosen.has(id)}>
           {commands.types.get(type)?.title ?? type}：{title}{at.box !== null && `，在“${boxes[at.box]?.title}”里`}

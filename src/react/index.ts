@@ -1,3 +1,4 @@
+export type { BoxAction, BoxInfo, BoxLook, BoxView } from "./boxes.ts";
 export { CanvasView, ZoomBar, registerView } from "./CanvasView.tsx";
 export type { BodyProps, CanvasHandle, CanvasViewProps, NodeUpdate, NodeView } from "./CanvasView.tsx";
 export { Toolbar } from "./toolbar.tsx";
@@ -9,5 +10,5 @@ export { useField } from "./field.ts";
 export type { Field } from "./field.ts";
 export type { FormOptions } from "./forms.ts";
 export type { MenuContext, MenuItem } from "./menu.ts";
-export type { EdgeStyle, Tint } from "./painter.ts";
+export type { Border, EdgeStyle, Tint } from "./painter.ts";
 export type { DrawShape, ShapeColor, ShapeInfo, ShapePen } from "./shape.ts";

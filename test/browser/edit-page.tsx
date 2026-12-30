@@ -1,5 +1,5 @@
 // A canvas that can be edited. Everything the tests touch hangs on `window.e`.
-import { StrictMode, useSyncExternalStore } from "react";
+import { StrictMode, useState, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 import type { Root } from "react-dom/client";
 import { createCanvas, createDocument, createMemorySource, defineNode } from "../../src/core/index.ts";
@@ -25,6 +25,15 @@ const drawGate: DrawShape<{ bad?: boolean }> = (pen, { node, data, w, h }) => {
   pen.polygon({ points: [[w / 2, 0], [w, h / 2], [w / 2, h], [0, h / 2]], fill: "#ff0000", stroke: "text", width: 2 });
   pen.text({ text: node.title, x: w / 4, y: h / 4, w: w / 2, h: h / 2 });
 };
+/** A card with something of its own beside the title. */
+const job = defineNode<{ bad?: boolean }>({
+  type: "job", title: "任务", size: { default: { w: 200, h: 120 }, min: { w: 80, h: 50 } },
+  schema: { type: "object", properties: { bad: { type: "boolean" } }, additionalProperties: false },
+  describe: () => "", summary: () => ({}),
+});
+const JobHeader = ({ data }: BodyProps<{ bad?: boolean }>) => <button type="button" className="mark" onClick={() => { e.marked++; }}>{data.bad ? "有问题" : "好"}</button>;
+const JobBody = () => <div style={{ height: 400 }}>很长</div>;
+
 function Body({ node, data, readonly, update }: BodyProps<Data>) {
   const field = useField("text", data.text ?? "", (text) => update({ data: { text } }));
   return (
@@ -36,7 +45,9 @@ function Body({ node, data, readonly, update }: BodyProps<Data>) {
   );
 }
 
-const VIEWS = { card: { Body, tint: ({ text }: Data) => (text === "红" ? "#ff0000" : undefined) }, gate: { draw: drawGate } };
+const VIEWS = { card: { Body, tint: ({ text }: Data) => (text === "红" ? "#ff0000" : undefined) }, gate: { draw: drawGate },
+  job: { Body: JobBody, Header: JobHeader, border: ({ bad }: { bad?: boolean }) => (bad ? "#ff0000" : undefined) } };
+const TYPES = [card, gate, job];
 const me = { kind: "user", id: "me" } as const;
 const agent = { kind: "agent", id: "a" } as const;
 let source: MemorySource;
@@ -60,20 +71,25 @@ const e = {
   selected: [] as readonly string[],
   /** How often a shape was asked what to draw. */
   drawn: 0,
-  agent: async (ops: Operation[]) => (await createCanvas({ source, types: [card, gate] }).submit({ actor: agent, base: source.snapshot().document.version, ops })).ok,
+  marked: 0,
+  /** Changes properties of the canvas that is open. */
+  set: (_props: Partial<CanvasViewProps>): void => undefined,
+  agent: async (ops: Operation[]) => (await createCanvas({ source, types: TYPES }).submit({ actor: agent, base: source.snapshot().document.version, ops })).ok,
   async open(props: Partial<CanvasViewProps> & { extra?: Operation[]; noCanvas?: boolean; bar?: boolean | ToolbarProps } = {}, config: CanvasConfig = {}) {
     e.close();
     const { extra = [], noCanvas, bar, ...others } = props;
     source = createMemorySource({ document: createDocument({ id: "d", title: "测试" }) });
-    const canvas = createCanvas({ source, types: [card, gate], ...config });
+    const canvas = createCanvas({ source, types: TYPES, ...config });
     const result = await canvas.submit({ actor: { kind: "user", id: "setup" }, ops: [...START, ...extra] });
     if (!result.ok) throw new Error(result.errors[0]?.message);
     function App() {
       const document = useSyncExternalStore(source.subscribe, () => source.snapshot().document);
+      const [changed, set] = useState<Partial<CanvasViewProps>>({});
+      e.set = set;
       return (
         <CanvasView
-          ref={(h) => { handle = h; }} document={document} {...(!noCanvas && { canvas })} actor={me} types={[card, gate]} views={VIEWS}
-          initialCamera={{ x: 0, y: 0, zoom: 1 }} onSelect={(ids) => { e.selected = ids; }} {...others}
+          ref={(h) => { handle = h; }} document={document} {...(!noCanvas && { canvas })} actor={me} types={TYPES} views={VIEWS}
+          initialCamera={{ x: 0, y: 0, zoom: 1 }} onSelect={(ids) => { e.selected = ids; }} {...others} {...changed}
         >
           {bar && <div style={{ position: "absolute", left: 12, bottom: 12 }}><Toolbar {...(bar === true ? {} : bar)} /></div>}
         </CanvasView>

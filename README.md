@@ -7,7 +7,8 @@ their own steps without losing the other's work.
 **Status: early.** `core` is complete for a first version: documents, operations, placement, reading,
 checks, conflicts, undo and revert. It is plain TypeScript, runs in Node without a browser, and has no
 runtime dependencies. `react` shows a canvas and lets people edit it: select, drag, resize,
-connect, group in boxes, copy, undo, change the layout, with a toolbar that hosts can extend. Seeing what the other side is doing (`C-1` to `C-8` in the
+connect, group in boxes, copy, undo, change the layout, with a toolbar that hosts can extend, and with
+states and buttons of their own on boxes and cards. Seeing what the other side is doing (`C-1` to `C-8` in the
 requirements) and tool definitions for agents (`agent`) are still missing. The package is not
 published yet, and interfaces may still change.
 

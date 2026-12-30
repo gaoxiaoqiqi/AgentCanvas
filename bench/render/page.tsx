@@ -5,7 +5,7 @@ import type { Root } from "react-dom/client";
 import { createCanvas, createDocument, createMemorySource, defineNode } from "../../src/core/index.ts";
 import type { CanvasDocument, Operation, Size } from "../../src/core/index.ts";
 import { CanvasView } from "../../src/react/index.ts";
-import type { BodyProps, Camera, CanvasHandle } from "../../src/react/index.ts";
+import type { BodyProps, Camera, CanvasHandle, CanvasViewProps } from "../../src/react/index.ts";
 
 interface Data { text?: string; rows?: string[] }
 const card = defineNode<Data>({
@@ -133,20 +133,29 @@ const subscribe = (listener: () => void) => {
   listeners.add(listener);
   return () => void listeners.delete(listener);
 };
-function App({ heavy, initial }: { heavy: boolean; initial: Camera | "fit" }) {
+/** Status, dashed border and buttons on every box, and a button beside every title. */
+const extras: Partial<CanvasViewProps> = {
+  views: { card: { Body: Heavy, Header: () => <button type="button">✓</button>, border: () => "#d0613a" } },
+  boxView: (_, { count }) => ({
+    status: { text: `${count} 个待定`, color: "#d0613a" }, border: { color: "#d0613a", dashed: true },
+    actions: ["重算", "查看"].map((label) => ({ id: label, label, run: () => undefined })),
+  }),
+};
+function App({ heavy, initial, more }: { heavy: boolean; initial: Camera | "fit"; more: boolean }) {
   const document = useSyncExternalStore(subscribe, () => current);
   return (
     <CanvasView
       ref={(h) => { handle = h; }} document={document} types={[card]} views={{ card: { Body: heavy ? Heavy : Light } }} initialCamera={initial}
       edgeStyles={{ ref: { dashed: true, color: "#c07a2c" } }} onMeasure={(sizes) => Object.assign(measured, sizes)}
+      {...(more && extras)}
     />
   );
 }
-export async function open(document: CanvasDocument, options: { heavy?: boolean; initial?: Camera | "fit" } = {}): Promise<CanvasHandle> {
+export async function open(document: CanvasDocument, options: { heavy?: boolean; initial?: Camera | "fit"; more?: boolean } = {}): Promise<CanvasHandle> {
   close();
   current = document;
   root = createRoot(window.document.getElementById("app") as HTMLElement);
-  root.render(<App heavy={options.heavy ?? true} initial={options.initial ?? "fit"} />);
+  root.render(<App heavy={options.heavy ?? true} initial={options.initial ?? "fit"} more={options.more ?? false} />);
   while (!handle) await nextFrame();
   await wait(600);
   for (let last = -1; last !== handle.engine.stats.frames;) { last = handle.engine.stats.frames; await wait(300); await nextFrame(); }
@@ -207,6 +216,12 @@ export async function prototype(count: number, dashed: boolean, ms: number) {
 }
 
 type Result = Awaited<ReturnType<typeof record>>;
+async function dragBox(ms: number, more: boolean): Promise<Result> {
+  const view = await open(await build(500), { initial: { x: 0, y: 0, zoom: 0.6 }, more });
+  const [box] = [...view.engine.scene.boxes.values()];
+  if (!box) throw new Error("no box");
+  return record(ms, (t) => view.engine.setDraft({ move: { from: new Map([[box.id, box.rect]]), by: { x: 200 * Math.sin(t / 300), y: 150 * Math.cos(t / 300) } } }));
+}
 export const scenarios: Record<string, (ms: number) => Promise<Result>> = {
   "原型 60 个，虚线": (ms) => prototype(60, true, ms),
   "原型 60 个，实线": (ms) => prototype(60, false, ms),
@@ -227,6 +242,10 @@ export const scenarios: Record<string, (ms: number) => Promise<Result>> = {
   },
   "500 个，60%，重卡片，平移": async (ms) => {
     const view = await open(await build(500), { initial: { x: 0, y: 0, zoom: 0.6 } });
+    return record(ms, (t) => view.engine.panBy({ x: Math.sin(t / 900) * 18, y: 7 }));
+  },
+  "500 个，60%，重卡片，平移，盒子和标题栏带内容": async (ms) => {
+    const view = await open(await build(500), { initial: { x: 0, y: 0, zoom: 0.6 }, more: true });
     return record(ms, (t) => view.engine.panBy({ x: Math.sin(t / 900) * 18, y: 7 }));
   },
   "500 个，连续缩放 20%–120%，重卡片": async (ms) => {
@@ -270,12 +289,8 @@ export const scenarios: Record<string, (ms: number) => Promise<Result>> = {
     const { id, rect } = [...view.engine.scene.nodes.values()].find(({ rect: r }) => r.x > 1200 && r.y > 900) as { id: string; rect: { x: number; y: number } };
     return record(ms, (t) => view.engine.setDraft({ move: { from: new Map([[id, rect]]), by: { x: 200 * Math.sin(t / 300), y: 150 * Math.cos(t / 300) } } }));
   },
-  "拖一个装着 25 张重卡片的盒子，60%": async (ms) => {
-    const view = await open(await build(500), { initial: { x: 0, y: 0, zoom: 0.6 } });
-    const [box] = [...view.engine.scene.boxes.values()];
-    if (!box) throw new Error("no box");
-    return record(ms, (t) => view.engine.setDraft({ move: { from: new Map([[box.id, box.rect]]), by: { x: 200 * Math.sin(t / 300), y: 150 * Math.cos(t / 300) } } }));
-  },
+  "拖一个装着 25 张重卡片的盒子，60%": (ms) => dragBox(ms, false),
+  "拖一个装着 25 张重卡片的盒子，60%，盒子和标题栏带内容": (ms) => dragBox(ms, true),
   "平移时 Agent 在同一页面提交 200 个操作": async (ms) => {
     const source = createMemorySource({ document: await build(500) });
     const canvas = createCanvas({ source, types: [card] });

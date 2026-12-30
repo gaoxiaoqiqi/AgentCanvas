@@ -3,6 +3,8 @@ import { overlaps } from "../core/layout.ts";
 import { textWidth } from "../core/nodes.ts";
 import type { NodeTypes } from "../core/nodes.ts";
 import type { CanvasBox, CanvasDocument, CanvasEdge, CanvasNode, Rect } from "../core/types.ts";
+import { NO_LOOKS, buttonsOf, footOf, linesOf, lookOf, sameLook } from "./boxes.ts";
+import type { BoxButton, BoxLook, Looks } from "./boxes.ts";
 
 export interface SceneNode {
   id: string;
@@ -19,6 +21,12 @@ export interface SceneBox {
   rect: Rect;
   /** How many nodes are in it. */
   count: number;
+  look: BoxLook;
+  /** What it says while it is collapsed. */
+  lines: readonly string[];
+  /** In its title bar, and at the bottom while it is collapsed. */
+  buttons: readonly BoxButton[];
+  foot: BoxButton | undefined;
 }
 
 export interface SceneEdge {
@@ -43,20 +51,41 @@ export interface Scene {
   edges: SceneEdge[];
 }
 
+/** The height of a collapsed box with one line, and how much each further line adds. */
 export const COLLAPSED = 84;
+export const COLLAPSED_LINE = 26;
+
+/** What the document does not say about boxes. */
+export interface BoxExtras {
+  looks: Looks;
+  /** Whether users may collapse and open boxes. */
+  collapsible: boolean;
+}
+const NO_EXTRAS: BoxExtras = { looks: NO_LOOKS, collapsible: false };
 
 /** Geometry of a document. Entries that did not change keep their identity from `previous`. */
-export function buildScene(document: CanvasDocument, types: NodeTypes, previous?: Scene, hidden: ReadonlySet<string> = NONE): Scene {
+export function buildScene(document: CanvasDocument, types: NodeTypes, previous?: Scene, hidden: ReadonlySet<string> = NONE,
+  { looks, collapsible }: BoxExtras = NO_EXTRAS): Scene {
+  const counts = new Map<string, number>();
+  for (const { at: { box } } of Object.values(document.nodes)) if (box !== null) counts.set(box, (counts.get(box) ?? 0) + 1);
   const boxes = new Map<string, SceneBox>();
   for (const box of Object.values(document.boxes)) {
-    const h = box.collapsed ? Math.min(COLLAPSED, box.size.h) : box.size.h;
-    boxes.set(box.id, { id: box.id, box, rect: { x: box.at.x, y: box.at.y, w: box.size.w, h }, count: 0 });
+    const [look, count, w] = [lookOf(looks, box.id), counts.get(box.id) ?? 0, box.size.w];
+    const lines = box.collapsed ? linesOf(look, count) : [];
+    const h = box.collapsed ? Math.min(COLLAPSED + Math.max(0, lines.length - 1) * COLLAPSED_LINE, box.size.h) : box.size.h;
+    const item: SceneBox = {
+      id: box.id, box, rect: { x: box.at.x, y: box.at.y, w, h }, count, look, lines,
+      buttons: buttonsOf(look, box, w, collapsible && document.readonly !== true && box.readonly !== true), foot: footOf(look, box, w),
+    };
+    const old = previous?.boxes.get(box.id);
+    // All else follows from these.
+    const same = old && old.box === box && old.count === count && old.buttons.length === item.buttons.length && sameLook(old.look, look);
+    boxes.set(box.id, same ? old : item);
   }
   const nodes = new Map<string, SceneNode>();
   const inside = new Map<string, string>();
   for (const node of Object.values(document.nodes)) {
     const home = node.at.box === null ? undefined : boxes.get(node.at.box);
-    if (home) home.count++;
     if (home?.box.collapsed) {
       inside.set(node.id, home.id);
       continue;

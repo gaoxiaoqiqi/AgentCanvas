@@ -1,14 +1,15 @@
 import { overlaps } from "../core/layout.ts";
 import type { NodeTypes } from "../core/nodes.ts";
 import type { CanvasNode, Rect } from "../core/types.ts";
+import { BOX_PAD_TEXT, BUTTON_EDGE, widthOf } from "./boxes.ts";
 import { draftRect } from "./draft.ts";
 import type { Draft } from "./draft.ts";
 import { CORNER, PORT_SIZE, ports } from "./hit.ts";
 import { originOnScreen, viewRect } from "./camera.ts";
 import type { Camera } from "./camera.ts";
-import { BIG_BODY, BIG_LINE, BIG_TITLE, BIG_TOP, BODY, LINE, SUMMARY_PAD, TITLE, cut, rectOf, route, summaryText } from "./scene.ts";
+import { BIG_BODY, BIG_LINE, BIG_TITLE, BIG_TOP, BODY, COLLAPSED_LINE, LINE, SUMMARY_PAD, TITLE, cut, rectOf, route, summaryText } from "./scene.ts";
 import type { Scene, SceneBox, SceneEdge, SceneNode, SummaryText } from "./scene.ts";
-import { paintShape, recordShape } from "./shape.ts";
+import { colorOf, paintShape, recordShape } from "./shape.ts";
 import type { DrawShape, Mark } from "./shape.ts";
 import type { Theme } from "./theme.ts";
 
@@ -24,12 +25,18 @@ export interface EdgeStyle {
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export type Tint = (data: any, node: CanvasNode) => string | undefined;
 
+/** The colour of the border of a card, in both of its forms. */
+export type Border = Tint;
+
+/** The colours a card of a type takes from its data. */
+export type CardColors = (type: string) => { tint?: Tint | undefined; border?: Border | undefined } | undefined;
+
 /** How much of the tint there is in the background of a card. */
 export const TINT = 0.16;
 
-export function tintOf(tint: Tint, node: CanvasNode): string | undefined {
+export function tintOf(tint: Tint | undefined, node: CanvasNode): string | undefined {
   try {
-    return tint(node.data, node);
+    return tint?.(node.data, node);
   } catch {
     return undefined; // a missing colour is no reason to lose the card
   }
@@ -77,13 +84,13 @@ export class Painter {
   readonly #big = new WeakMap<SceneNode, SummaryText>();
   readonly #shapes = new WeakMap<SceneNode, { draw: DrawShape; w: number; h: number; marks: Mark[] }>();
   readonly #shapeOf: (type: string) => DrawShape | undefined;
-  readonly #tintOf: (type: string) => Tint | undefined;
+  readonly #colorsOf: CardColors;
 
   constructor(types: NodeTypes, edgeStyles: Readonly<Record<string, EdgeStyle>>, shapeOf: (type: string) => DrawShape | undefined = () => undefined,
-    tintFor: (type: string) => Tint | undefined = () => undefined) {
+    colorsOf: CardColors = () => undefined) {
     this.#types = types;
     this.#shapeOf = shapeOf;
-    this.#tintOf = tintFor;
+    this.#colorsOf = colorsOf;
     this.#edgeStyles = edgeStyles;
   }
 
@@ -207,26 +214,80 @@ export class Painter {
   }
 
   /** `filled`: not for a box being moved, which is drawn above the cards and would veil them. */
-  #boxes(ctx: CanvasRenderingContext2D, seen: readonly SceneBox[], { camera, theme }: Frame, filled: boolean): void {
+  #boxes(ctx: CanvasRenderingContext2D, seen: readonly SceneBox[], { camera: { zoom }, theme, form }: Frame, filled: boolean): void {
     ctx.fillStyle = theme.box;
-    ctx.strokeStyle = theme.boxBorder;
-    ctx.lineWidth = Math.max(1, 1 / camera.zoom);
-    for (const { rect: r } of seen) {
+    for (const { rect: r, look: { border } } of seen) {
       ctx.beginPath();
-      ctx.roundRect(r.x, r.y, r.w, r.h, 12);
+      ctx.roundRect(r.x, r.y, r.w, r.h, BOX_CORNER);
       if (filled) ctx.fill();
-      ctx.stroke();
+      ctx.strokeStyle = theme.boxBorder;
+      ctx.strokeStyle = colorOf(border?.color, theme, theme.boxBorder); // one the canvas does not know leaves the former
+      ctx.lineWidth = border ? Math.max(border.width ?? 2, 2 / zoom) : Math.max(1, 1 / zoom);
+      if (border?.dashed) dashedBorder(ctx, r, Math.max(1, 0.7 / zoom));
+      else ctx.stroke();
     }
     // Titles keep a readable size as long as they fit above the first card.
-    const type = Math.min(30, Math.max(16, 11 / camera.zoom));
-    if (type * camera.zoom < 5) return;
-    ctx.fillStyle = theme.text;
-    ctx.font = `600 ${type}px ${theme.font}`;
+    const wanted = 11 / zoom;
+    const type = Math.min(30, Math.max(16, wanted));
+    if (type * zoom < 5) {
+      for (const { rect: r, look: { status } } of seen) {
+        if (!status) continue;
+        ctx.fillStyle = theme.muted;
+        ctx.fillStyle = colorOf(status.color, theme, theme.muted);
+        ctx.fillRect(r.x + BOX_PAD_TEXT, r.y + BOX_PAD_TEXT, Math.min(20 / zoom, r.w - 2 * BOX_PAD_TEXT), Math.min(8 / zoom, r.h - 2 * BOX_PAD_TEXT));
+      }
+      return;
+    }
     ctx.textBaseline = "middle";
-    for (const { rect: r, box } of seen) ctx.fillText(cut(box.title, (r.w - 48) * (14 / type)), r.x + 24, r.y + 29);
+    ctx.fillStyle = theme.text;
+    const small = Math.min(30, Math.max(13, wanted)); // for the status
+    for (const { rect: r, box, look: { status }, buttons } of seen) {
+      const left = r.x + BOX_PAD_TEXT;
+      // Buttons are there as long as cards are.
+      const taken = form === "full" && buttons.length > 0 ? widthOf(buttons) + BUTTON_EDGE : BOX_PAD_TEXT;
+      let room = r.w - BOX_PAD_TEXT - taken;
+      let [text, chip] = ["", 0];
+      if (status) {
+        ctx.font = `600 ${small}px ${theme.font}`;
+        text = cut(status.text, (room - 1.2 * small) * (14 / small));
+        chip = Math.min(room, ctx.measureText(text).width + 1.2 * small);
+        room -= chip + 12;
+      }
+      ctx.font = `600 ${type}px ${theme.font}`;
+      const title = room < 2 * type ? "" : cut(box.title, room * (14 / type));
+      if (title !== "") ctx.fillText(title, left, r.y + 29, room);
+      if (!status) continue;
+      const x = title === "" ? left : left + Math.min(room, ctx.measureText(title).width) + 12;
+      const h = Math.min(38, small * 1.6);
+      ctx.beginPath();
+      ctx.roundRect(x, r.y + 29 - h / 2, chip, h, 6);
+      ctx.strokeStyle = ctx.fillStyle = theme.muted;
+      ctx.strokeStyle = ctx.fillStyle = colorOf(status.color, theme, theme.muted);
+      ctx.globalAlpha = 0.18;
+      ctx.fill();
+      ctx.globalAlpha = 1;
+      ctx.lineWidth = Math.max(1.5, 1 / zoom);
+      ctx.stroke();
+      ctx.fillStyle = theme.text;
+      ctx.font = `600 ${small}px ${theme.font}`;
+      ctx.fillText(text, x + 0.6 * small, r.y + 30, chip - 1.2 * small);
+    }
+
+    // Fewer lines, but readable ones, when seen from afar.
+    const size = Math.min(28, type);
+    const step = Math.max(COLLAPSED_LINE, size * 1.25);
+    const top = size > 20 ? 50 : 46;
     ctx.fillStyle = theme.muted;
-    ctx.font = `${Math.min(type, 20)}px ${theme.font}`;
-    for (const { rect: r, box, count } of seen) if (box.collapsed) ctx.fillText(`已收起，${count} 个节点`, r.x + 24, r.y + 59);
+    ctx.font = `${size}px ${theme.font}`;
+    for (const { rect: r, box, lines, foot } of seen) {
+      if (!box.collapsed) continue;
+      const rows = Math.max(1, Math.floor((r.h - top) / step));
+      lines.slice(0, rows).forEach((line, i, shown) => {
+        const beside = foot && form === "full" && i === shown.length - 1 ? foot.w : 0;
+        const room = r.w - 2 * BOX_PAD_TEXT - beside;
+        ctx.fillText(cut(line, room * (14 / size)), r.x + BOX_PAD_TEXT, r.y + top + (i + 0.5) * step, room);
+      });
+    }
   }
 
   #edges(ctx: CanvasRenderingContext2D, seen: readonly SceneEdge[], area: Rect, { camera, dpr, theme, moving, form, lit }: Frame): void {
@@ -316,8 +377,8 @@ export class Painter {
       ctx.beginPath();
       ctx.roundRect(r.x, r.y, r.w, r.h, 8);
       ctx.fill();
-      const tint = this.#tintOf(node.type);
-      const color = tint && tintOf(tint, node);
+      const colors = this.#colorsOf(node.type);
+      const color = tintOf(colors?.tint, node);
       if (color) {
         ctx.globalAlpha = TINT;
         ctx.fillStyle = color;
@@ -325,7 +386,14 @@ export class Painter {
         ctx.globalAlpha = 1;
         ctx.fillStyle = theme.card;
       }
-      ctx.stroke();
+      const border = tintOf(colors?.border, node);
+      if (border) {
+        ctx.save();
+        ctx.strokeStyle = border;
+        ctx.lineWidth = Math.max(2, 2 / camera.zoom);
+        ctx.stroke();
+        ctx.restore();
+      } else ctx.stroke();
     }
 
     const big = camera.zoom < 0.4;
@@ -361,6 +429,32 @@ export class Painter {
 }
 
 const DASH = [6, 5];
+const BOX_CORNER = 12;
+
+/** Side by side and corner by corner, all of it straight, for the reason given at `Painter`. */
+function dashedBorder(ctx: CanvasRenderingContext2D, { x, y, w, h }: Rect, unit: number): void {
+  const r = Math.min(BOX_CORNER, w / 2, h / 2);
+  const line = (...points: readonly (readonly [number, number])[]) => points.slice(1).forEach(([toX, toY], i) => {
+    const [fromX, fromY] = points[i] as readonly [number, number];
+    ctx.beginPath();
+    ctx.moveTo(fromX, fromY);
+    ctx.lineTo(toX, toY);
+    ctx.stroke();
+  });
+  ctx.setLineDash([9 * unit, 6 * unit]);
+  ctx.lineDashOffset = 0;
+  line([x + r, y], [x + w - r, y]);
+  line([x + r, y + h], [x + w - r, y + h]);
+  line([x, y + r], [x, y + h - r]);
+  line([x + w, y + r], [x + w, y + h - r]);
+  ctx.setLineDash([]);
+  for (const [cx, cy, start] of [[x + r, y + r, 2], [x + w - r, y + r, 3], [x + w - r, y + h - r, 0], [x + r, y + h - r, 1]] as const) {
+    line(...[0, 1, 2, 3, 4].map((i) => {
+      const angle = ((start + i / 4) * Math.PI) / 2;
+      return [cx + r * Math.cos(angle), cy + r * Math.sin(angle)] as const;
+    }));
+  }
+}
 
 /** Draws a curve as straight lines, close enough to look like one, leaving out what is not in `area`. */
 function lines(ctx: CanvasRenderingContext2D, c: SceneEdge["curve"], area: Rect, width: number, scale: number, dashed: boolean): void {

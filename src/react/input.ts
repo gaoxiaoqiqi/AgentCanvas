@@ -41,6 +41,8 @@ interface Press {
 }
 
 const EDITABLE = "input:not([type=checkbox]):not([type=radio]):not([type=button]):not([type=range]), textarea, select, [contenteditable=''], [contenteditable=true]";
+/** What handles clicks itself: nothing is dragged or renamed from there. */
+const OWN = ".ac-card-body, .ac-card-head, .ac-box-bar button";
 const SIDES: Record<string, Side> = { ArrowLeft: "left", ArrowRight: "right", ArrowUp: "top", ArrowDown: "bottom" };
 
 /** Turns pointer, wheel and keys into gestures and commands. Writes only when a gesture is complete. */
@@ -145,11 +147,12 @@ export class Input {
       return;
     }
     const card = target.closest<HTMLElement>(".ac-card")?.dataset["nodeId"];
+    const holder = card ?? target.closest<HTMLElement>(".ac-box-bar")?.dataset["boxId"];
     const adding = event.shiftKey || event.ctrlKey || event.metaKey;
     const canSelect = this.#commands.can("select");
-    if (card !== undefined && target.closest(".ac-card-body")) {
+    if (holder !== undefined && target.closest(OWN)) {
       // The content is the card's own: text can be selected in it, and its controls work as always.
-      if (canSelect && !this.#engine.selected.includes(card)) this.#engine.select([card]);
+      if (canSelect && !this.#engine.selected.includes(holder)) this.#engine.select([holder]);
       return;
     }
     const id = card ?? (hit as { id: string } | undefined)?.id;
@@ -394,7 +397,7 @@ export class Input {
     const corner = this.#commands.can("resize") && only !== undefined && !this.#commands.locked(only) && !scene.boxes.get(only)?.box.collapsed ? free(only) : undefined;
     const ends = this.#commands.can("connect") && only !== undefined && Object.hasOwn(scene.document.edges, only) && !scene.document.readonly ? only : undefined;
     this.#engine.offer({ ...(connecting !== undefined && { ports: connecting }), ...(corner !== undefined && { corner }), ...(ends !== undefined && { ends }) });
-    if (target?.closest(".ac-card-body")) this.#cursor();
+    if (target?.closest(OWN)) this.#cursor();
     else this.#cursor(hit?.kind === "corner" ? "resize" : hit?.kind === "port" || hit?.kind === "end" ? "connect" : hit ? "pointer" : undefined);
   }
 
@@ -414,7 +417,7 @@ export class Input {
 
   #double(event: MouseEvent): void {
     const target = event.target as Element;
-    if (target.closest(".ac-controls, .ac-card-body")) return;
+    if (target.closest(`.ac-controls, ${OWN}`)) return;
     const at = this.#view(event);
     const hit = this.#hit(at);
     if (hit?.kind === "node" && !this.#engine.showsCard(hit.id) && !(this.#engine.isShape(hit.id) && this.#engine.form === "full")) this.#engine.fit([hit.id]);
@@ -478,7 +481,7 @@ export class Input {
       return;
     }
     const command = event.ctrlKey || event.metaKey;
-    if (!command && target.closest(".ac-card")?.matches(":has(:focus)")) return; // a button in a card has its own keys
+    if (!command && target.closest(".ac-card, .ac-box-bar")?.matches(":has(:focus)")) return; // a button in a card or on a box has its own keys
     if (this.#shortcut(event, command)) event.preventDefault();
   }
 

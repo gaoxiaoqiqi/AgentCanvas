@@ -1,4 +1,5 @@
 import type { Point } from "../core/types.ts";
+import { actionsOf } from "./boxes.ts";
 import type { Commands } from "./commands.ts";
 import { boxAt } from "./hit.ts";
 import type { Hit } from "./hit.ts";
@@ -82,10 +83,9 @@ export function menuItems(commands: Commands, { at, kind, ids }: MenuContext, re
   }
   if (box) {
     const size = commands.can("resize") && { id: "fit-box", label: "大小刚好装下内容", disabled: locked, run: () => commands.submit([{ op: "resizeBox", id, fit: true }]) };
+    sections.push(actionsOf(engine.lookOf(id), box).map(({ id: name, label, title, disabled = false, run }) => ({ id: `action:${name}`, label: title ?? label, disabled, run })));
     sections.push([
-      commands.can("rename") && {
-        id: "collapse", label: box.collapsed ? "展开" : "收起", disabled: locked, run: () => commands.submit([{ op: "updateBox", id, collapsed: !box.collapsed }]),
-      },
+      commands.can("collapse") && { id: "collapse", label: box.collapsed ? "展开" : "收起", disabled: locked, run: () => commands.collapse(id) },
       commands.can("arrange") && { id: "arrange-box", label: "整理盒子里的内容", disabled: locked, run: () => commands.submit([{ op: "arrange", box: id, all: true }]) },
       size,
       commands.can("move") && {
@@ -100,7 +100,7 @@ export function menuItems(commands: Commands, { at, kind, ids }: MenuContext, re
       id: "natural-size", label: "恢复自然大小", disabled: locked, run: () => commands.submit([{ op: "resizeNode", id, fit: true }]),
     },
     loose.length > 1 && commands.can("create") && { id: "box-up", label: "放进一个新盒子", disabled: all, run: () => commands.boxUp(loose) },
-    (node ?? box) && commands.can("rename") && {
+    (node ?? box) && commands.can("lock") && {
       id: "readonly", label: (node ?? box)?.readonly ? "取消只读" : "设为只读", disabled: all || (node !== undefined && locked && !node.readonly),
       run: () => commands.submit([{ op: node ? "updateNode" : "updateBox", id, readonly: !(node ?? box)?.readonly }]),
     },
@@ -125,7 +125,7 @@ export function layoutItems(commands: Commands): MenuItem[] {
       { id: "layout:mind", label: "思维导图", run: () => commands.arrange("mind") },
     ],
     [{ id: "layout:tidy", label: "只整理没有手动摆过的", run: () => commands.arrange("right", false) }],
-    boxes.length > 0 && commands.can("rename") ? [
+    boxes.length > 0 && commands.can("collapse") ? [
       { id: "collapse-all", label: "收起所有盒子", disabled: boxes.every((box) => box.collapsed), run: () => commands.collapseAll(true) },
       { id: "open-all", label: "展开所有盒子", disabled: !boxes.some((box) => box.collapsed), run: () => commands.collapseAll(false) },
     ] : [],

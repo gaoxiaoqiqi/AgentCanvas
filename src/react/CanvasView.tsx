@@ -7,6 +7,8 @@ import { flushSync } from "react-dom";
 import type { Canvas } from "../core/canvas.ts";
 import { NodeTypes } from "../core/nodes.ts";
 import type { Actor, CanvasDocument, CanvasNode, JsonObject, NodeType, Operation, Size } from "../core/types.ts";
+import { COLLAPSE, looksOf } from "./boxes.ts";
+import type { BoxButton, BoxView } from "./boxes.ts";
 import type { Camera } from "./camera.ts";
 import { Commands } from "./commands.ts";
 import type { Feature } from "./commands.ts";
@@ -20,7 +22,8 @@ import type { LayerHandle } from "./layer.tsx";
 import type { MenuContext, MenuItem } from "./menu.ts";
 import type { EdgeStyle } from "./painter.ts";
 import { TINT, tintOf } from "./painter.ts";
-import type { Tint } from "./painter.ts";
+import type { Border, Tint } from "./painter.ts";
+import type { SceneBox } from "./scene.ts";
 import type { DrawShape } from "./shape.ts";
 import { STYLE } from "./theme.ts";
 
@@ -37,10 +40,17 @@ export interface BodyProps<Data extends object = JsonObject> {
 /** The fields of the `updateNode` operation. */
 export type NodeUpdate = Omit<Extract<Operation, { op: "updateNode" }>, "op" | "id">;
 
-/** Either a component inside a card, or a shape of its own, drawn on the canvas, for nodes that nobody types into. */
+/**
+ * Either a component inside a card, or a shape of its own, drawn on the canvas, for nodes that nobody types into.
+ *
+ * `Header` stands at the right of the title and stays there when the body scrolls: for a few small buttons
+ * or marks. From afar only the colours of `tint` and `border` are left of it.
+ */
 // Each type's view knows its own data.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-export type NodeView = { Body: ComponentType<BodyProps<any>>; tint?: Tint; draw?: never } | { draw: DrawShape<any>; Body?: never; tint?: never };
+export type NodeView = { Body: ComponentType<BodyProps<any>>; Header?: ComponentType<BodyProps<any>>; tint?: Tint; border?: Border; draw?: never }
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  | { draw: DrawShape<any>; Body?: never; Header?: never; tint?: never; border?: never };
 
 const registered = new Map<string, NodeView>();
 
@@ -86,6 +96,11 @@ export interface CanvasViewProps {
   onSelect?(ids: readonly string[]): void;
   /** Views for this canvas alone; others come from `registerView`. */
   views?: Record<string, NodeView>;
+  /**
+   * What boxes show beyond their title: status, border, buttons, and a few lines while collapsed. Asked again
+   * whenever the document changes or this is another function, so give it a new one when your own data changes.
+   */
+  boxView?: BoxView;
   /** Selects these when the list changes. Users can still select something else. */
   selected?: readonly string[];
   /** Pixels along the borders that your controls cover. "Show everything" keeps clear of them. */
@@ -108,7 +123,7 @@ const NONE: readonly string[] = [];
 const SOMEBODY: Actor = { kind: "user", id: "user" };
 
 export function CanvasView(props: CanvasViewProps): ReactNode {
-  const { document, views, selected, hiddenEdgeTypes = NONE, theme, children, ref } = props;
+  const { document, views, selected, hiddenEdgeTypes = NONE, theme, children, ref, boxView } = props;
   const latest = useRef(props);
   useLayoutEffect(() => {
     latest.current = props;
@@ -118,7 +133,7 @@ export function CanvasView(props: CanvasViewProps): ReactNode {
     types, document,
     ...(props.edgeStyles && { edgeStyles: props.edgeStyles }), ...(props.forms && { forms: props.forms }),
     shapeOf: (type) => viewOf(latest.current.views, type)?.draw,
-    tintOf: (type) => viewOf(latest.current.views, type)?.tint,
+    colorsOf: (type) => viewOf(latest.current.views, type),
     commit: (change) => flushSync(change),
     onMeasure(sizes) {
       if (latest.current.onMeasure) latest.current.onMeasure(sizes);
@@ -151,7 +166,12 @@ export function CanvasView(props: CanvasViewProps): ReactNode {
     }
     return detach;
   }, [engine]);
-  useEffect(() => engine.setDocument(document), [engine, document]);
+  const looks = useMemo(() => looksOf(document, boxView), [document, boxView]);
+  const collapsible = props.canvas !== undefined && props.features?.collapse !== false;
+  useEffect(() => {
+    engine.setLooks(looks, collapsible);
+    engine.setDocument(document);
+  }, [engine, document, looks, collapsible]);
   useEffect(() => engine.hideEdges(hiddenEdgeTypes), [engine, hiddenEdgeTypes]);
   useEffect(() => { if (selected) engine.select(selected); }, [engine, selected]);
   useEffect(() => engine.subscribeSelection(() => latest.current.onSelect?.(engine.selected)), [engine]);
@@ -172,11 +192,11 @@ export function CanvasView(props: CanvasViewProps): ReactNode {
       <style href="agentcanvas" precedence="low">{STYLE}</style>
       <div ref={sheet} className="ac-sheet">
         <canvas ref={base} />
-        <div ref={content} className="ac-content" data-form="full"><Cards engine={engine} commands={commands} views={views} editable={props.canvas !== undefined} /></div>
+        <div ref={content} className="ac-content" data-form="full"><BoxBars engine={engine} commands={commands} /><Cards engine={engine} commands={commands} views={views} editable={props.canvas !== undefined} /></div>
         <canvas ref={overlay} />
       </div>
       <ControlsContext value={controls}><div className="ac-controls">{children}</div></ControlsContext>
-      <Layer root={root as RefObject<HTMLDivElement | null>} commands={commands} document={document} menu={props.menu} handle={layer} />
+      <Layer root={root as RefObject<HTMLDivElement | null>} commands={commands} document={document} looks={looks} menu={props.menu} handle={layer} />
     </div>
   );
 }
@@ -187,6 +207,35 @@ const Cards = memo(function Cards(props: CardsProps) {
   const { engine } = props;
   const ids = useSyncExternalStore(engine.subscribeCards, engine.cards, engine.cards);
   return ids.map((id) => <Card key={id} id={id} {...props} />);
+});
+
+/** The buttons on boxes. All else about a box is drawn on the canvas, where it stays sharp and costs nothing. */
+const BoxBars = memo(function BoxBars({ engine, commands }: { engine: Engine; commands: Commands }) {
+  const bars = useSyncExternalStore(engine.subscribeBars, engine.bars, engine.bars);
+  return bars.map((item) => <BoxBar key={item.id} item={item} engine={engine} commands={commands} />);
+});
+
+const BoxBar = memo(function BoxBar({ item: { id, box, rect, buttons, foot }, engine, commands }: { item: SceneBox; engine: Engine; commands: Commands }) {
+  const observe = useCallback((element: HTMLDivElement | null) => (element ? engine.observeBar(id, element) : undefined), [engine, id]);
+  const button = ({ id: name, label, title, disabled, w }: BoxButton, run: () => unknown) => (
+    <button
+      key={name} type="button" title={title} aria-label={`${title}：${box.title}`} disabled={disabled} style={{ width: w }}
+      {...(name === COLLAPSE && { "aria-expanded": !box.collapsed })}
+      onClick={(event) => {
+        // After a click with the pointer the keys belong to the canvas again.
+        if (event.detail > 0) event.currentTarget.closest<HTMLElement>(".agentcanvas")?.focus({ preventScroll: true });
+        run();
+      }}
+    >
+      {name === COLLAPSE ? <svg viewBox="0 0 16 16" aria-hidden><path d={box.collapsed ? "M6 3l5 5-5 5" : "M3 6l5 5 5-5"} /></svg> : label}
+    </button>
+  );
+  return (
+    <div ref={observe} className="ac-box-bar" data-box-id={id} style={{ left: rect.x, top: rect.y, width: rect.w, height: rect.h }}>
+      <div>{buttons.map((one) => button(one, () => (one.id === COLLAPSE ? commands.collapse(id) : engine.lookOf(id).actions?.find((action) => action.id === one.id)?.run())))}</div>
+      {foot && <div>{button(foot, () => engine.lookOf(id).collapsed?.action?.run())}</div>}
+    </div>
+  );
 });
 
 const Card = memo(function Card({ id, engine, commands, views, editable }: CardsProps & { id: string }) {
@@ -201,19 +250,30 @@ const Card = memo(function Card({ id, engine, commands, views, editable }: Cards
   }, [commands, id]);
   if (!item) return null;
   const { node, rect, locked } = item;
-  const { Body, tint } = viewOf(views, node.type) ?? {};
-  const color = tint && tintOf(tint, node);
+  const { Body, Header, tint, border } = viewOf(views, node.type) ?? {};
+  const [color, edge] = [tintOf(tint, node), tintOf(border, node)];
+  const props = { node, data: node.data, computed: node.computed, readonly: locked || !editable, update };
   return (
     <div
       ref={observe} className="ac-card" data-node-id={id} data-sized={node.size ? "" : undefined}
-      style={{ left: rect.x, top: rect.y, width: rect.w, ...(node.size && { height: rect.h }), ...(color && { background: `color-mix(in srgb, ${color} ${TINT * 100}%, var(--ac-card))` }) }}
+      style={{ left: rect.x, top: rect.y, width: rect.w, ...(node.size && { height: rect.h }), ...(color && { background: `color-mix(in srgb, ${color} ${TINT * 100}%, var(--ac-card))` }),
+        ...(edge && { borderColor: edge, boxShadow: `0 0 0 1px ${edge}, var(--ac-shadow)` }) }}
     >
-      <div className="ac-card-title">{node.title}</div>
+      {Header ? (
+        <div className="ac-card-bar">
+          <div className="ac-card-title">{node.title}</div>
+          <div className="ac-card-head">
+            <Contained key={node.type} short>
+              <CardContext value={context}><Suspense fallback={null}><Header {...props} /></Suspense></CardContext>
+            </Contained>
+          </div>
+        </div>
+      ) : <div className="ac-card-title">{node.title}</div>}
       <div className="ac-card-body">
         {Body && (
           <Contained key={node.type}>
             <CardContext value={context}>
-              <Suspense fallback={null}><Body node={node} data={node.data} computed={node.computed} readonly={locked || !editable} update={update} /></Suspense>
+              <Suspense fallback={null}><Body {...props} /></Suspense>
             </CardContext>
           </Contained>
         )}
@@ -238,7 +298,7 @@ export function ZoomBar(): ReactNode {
 }
 
 /** Keeps an error in one card from taking the others down. */
-class Contained extends Component<{ children: ReactNode }, { message: string | undefined }> {
+class Contained extends Component<{ children: ReactNode; short?: boolean }, { message: string | undefined }> {
   override state = { message: undefined };
 
   static getDerivedStateFromError(error: unknown): { message: string } {
@@ -246,6 +306,8 @@ class Contained extends Component<{ children: ReactNode }, { message: string | u
   }
 
   override render(): ReactNode {
-    return this.state.message === undefined ? this.props.children : <div role="alert">这张卡片出错了：{this.state.message}</div>;
+    const { message } = this.state;
+    if (message === undefined) return this.props.children;
+    return this.props.short ? <span role="alert" title={message}>出错</span> : <div role="alert">这张卡片出错了：{message}</div>;
   }
 }

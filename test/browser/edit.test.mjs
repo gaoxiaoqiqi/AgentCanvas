@@ -585,3 +585,133 @@ test("工具栏：副本、删除、放进新盒子；只读时不能用，关�
   await run(() => window.e.open({ bar: true, features: { undo: false, create: false, arrange: false, copy: false, remove: false } }));
   assert.equal(await page.getByRole("toolbar").getByRole("button").count(), 0);
 });
+
+/** How many points of an area of the lower canvas are of a bright red. */
+const red = (x, y, w, h) => run(([left, top, width, height]) => {
+  const c = document.querySelector("canvas");
+  const at = c.getBoundingClientRect();
+  const { data } = c.getContext("2d").getImageData(left - at.x, top - at.y, width, height);
+  let count = 0;
+  for (let i = 0; i < data.length; i += 4) if (data[i] > 200 && data[i + 1] < 90 && data[i + 2] < 90) count++;
+  return count;
+}, [x, y, w, h]);
+const boxButton = (name) => page.locator(".ac-box-bar").getByRole("button", { name, exact: true });
+
+test("盒子上由使用方给的状态、边框和按钮：不写入文档，数据变了跟着变，各种倍率都看得见", async () => {
+  await run(() => window.e.open({
+    theme: "light",
+    boxView: (box, { count }) => ({
+      status: { text: `${count} 个问题`, color: "#ff0000" }, border: { color: "#ff0000", dashed: true },
+      actions: [{ id: "go", label: "重算", run: () => { window.e.ran = box.id; } }],
+    }),
+  }));
+  assert.ok((await red(100, 98, 400, 5)) > 300, "the border");
+  assert.ok((await red(140, 110, 200, 40)) > 50, "the frame of the status");
+  await boxButton("重算：盒子").click();
+  await still();
+  assert.deepEqual(await run(() => [window.e.ran, window.e.changes.length, window.e.selected]), ["b", 1, ["b"]]);
+  assert.equal(await run(() => document.activeElement.className), "agentcanvas", "the keys belong to the canvas again");
+  await page.mouse.click(200, 128, { button: "right" });
+  await run(() => { window.e.ran = undefined; });
+  await choose("重算");
+  assert.equal(await run(() => window.e.ran), "b");
+  assert.equal(await run(() => document.querySelector(".ac-list").firstChild.textContent), "盒子：盒子，2 个问题");
+  // From afar.
+  for (const zoom of [0.4, 0.12]) {
+    await run(async (z) => { window.e.handle.setCamera({ x: 0, y: 0, zoom: z }); await window.e.still(); }, zoom);
+    assert.ok((await red(100 * zoom, 100 * zoom + 4, 520 * zoom, 60 * zoom)) > 8, `the status at ${zoom}`);
+    assert.ok((await red(100 * zoom - 2, 200 * zoom, 5, 100 * zoom)) >= 8, `the border at ${zoom}`);
+    const { y } = await page.locator(".ac-box-bar").boundingBox();
+    assert.ok(y < -1000, "no buttons too small to hit");
+  }
+  // The same again is not painted again, but the buttons do what the new function says.
+  await run(async () => { window.e.handle.setCamera({ x: 0, y: 0, zoom: 1 }); await window.e.still(); });
+  const paints = () => run(() => window.e.handle.engine.stats.basePaints);
+  const view = (text) => run(async (t) => {
+    window.e.set({ boxView: () => ({ status: { text: t }, actions: [{ id: "go", label: "重算", run: () => { window.e.ran = "new"; } }] }) });
+    await window.e.still();
+  }, text);
+  await view("好");
+  const before = await paints();
+  await view("好");
+  assert.equal(await paints(), before);
+  await boxButton("重算：盒子").click();
+  assert.equal(await run(() => window.e.ran), "new");
+  assert.equal(await red(90, 90, 500, 60), 0);
+  assert.equal(await run(() => window.e.changes.length), 1);
+});
+
+test("盒子上的按钮：拖不动盒子，双击不改名，跟着盒子走；收起后按使用方的几行显示", async () => {
+  await run(() => window.e.open({ boxView: () => ({ actions: [{ id: "go", label: "重算", run: () => undefined }],
+    collapsed: { lines: ["甲", "乙", "丙"], action: { id: "look", label: "查看", run: () => { window.e.ran = "look"; } } } }) }));
+  const middle = async (name) => { const at = await boxButton(name).boundingBox(); return [at.x + at.width / 2, at.y + at.height / 2]; };
+  const at = await middle("重算：盒子");
+  await page.mouse.click(200, 120);
+  await drag(at, [at[0] + 100, at[1] + 100]);
+  await page.mouse.dblclick(...at);
+  await still();
+  assert.deepEqual([await place("b"), await page.locator(".ac-rename").count()], [[null, 100, 100], 0]);
+  await drag([200, 120], [240, 150], { hold: true });
+  assert.deepEqual(await middle("重算：盒子"), [at[0] + 40, at[1] + 30]);
+  await page.mouse.up();
+  await still();
+  assert.deepEqual(await middle("重算：盒子"), [at[0] + 40, at[1] + 30]);
+
+  await boxButton("收起：盒子").click();
+  await still();
+  assert.equal((await doc()).boxes.b.collapsed, true);
+  assert.equal(await run(() => window.e.handle.engine.scene.boxes.get("b").rect.h), 136);
+  assert.equal(await run(() => window.e.handle.engine.handles.corner), undefined, "no longer offers a corner to resize");
+  await boxButton("查看：盒子").click();
+  assert.equal(await run(() => window.e.ran), "look");
+  await boxButton("展开：盒子").focus();
+  await press("Enter");
+  assert.ok(!(await doc()).boxes.b.collapsed);
+  assert.equal(await run(() => document.activeElement.getAttribute("aria-expanded")), "true");
+});
+
+test("收起、只读和改名是三个开关；只读的盒子和只能看的画布没有收起按钮", async () => {
+  const labels = async () => {
+    await page.mouse.click(200, 128, { button: "right" });
+    const all = await page.getByRole("menuitem").allTextContents();
+    await press("Escape");
+    return ["改名", "收起", "设为只读"].map((label) => all.some((text) => text.startsWith(label)));
+  };
+  const cases = [["rename", [false, true, true], 1], ["collapse", [true, false, true], 0], ["lock", [true, true, false], 1]];
+  for (const [feature, expected, buttons] of cases) {
+    await run((name) => window.e.open({ features: { [name]: false } }), feature);
+    assert.deepEqual([await labels(), await page.locator(".ac-box-bar button").count()], [expected, buttons], feature);
+  }
+  for (const props of [{ noCanvas: true }, { extra: [{ op: "updateBox", id: "b", readonly: true }] }]) {
+    await run((p) => window.e.open(p), props);
+    assert.equal(await page.locator(".ac-box-bar button").count(), 0);
+  }
+});
+
+test("节点标题栏里使用方的内容：不随正文滚走，点它不拖动、不改名；边框颜色在摘要里也有", async () => {
+  await run(() => window.e.open({ theme: "light", extra: [
+    { op: "addNode", type: "job", id: "j", title: "一个相当长的标题，长到放不下", data: { bad: true }, position: { x: 760, y: 400 }, size: { w: 200, h: 120 } },
+    { op: "addNode", type: "job", id: "ok", title: "好的", position: { x: 760, y: 600 }, size: { w: 200, h: 120 } },
+  ] }));
+  await run(() => { window.e.marked = 0; });
+  const card = page.locator('.ac-card[data-node-id="j"]');
+  const mark = card.locator(".mark");
+  const now = await mark.boundingBox();
+  assert.ok(now.x > 880 && now.x + now.width < 960 && now.y < 430, "beside the title, inside the card");
+  await page.mouse.move(800, 480);
+  await page.mouse.wheel(0, 200);
+  await still();
+  assert.ok((await card.locator(".ac-card-body").evaluate((e) => e.scrollTop)) > 100);
+  assert.deepEqual(await mark.boundingBox(), now);
+  const at = [now.x + 10, now.y + 10];
+  await page.mouse.click(780, 415);
+  await page.mouse.dblclick(...at);
+  await drag(at, [at[0] + 80, at[1] + 80]);
+  assert.deepEqual([await run(() => window.e.marked), await place("j"), await page.locator(".ac-rename").count()], [2, [null, 760, 400], 0]);
+  await drag([780, 415], [790, 415]);
+  assert.deepEqual(await place("j"), [null, 770, 400], "the title still moves the card");
+  assert.equal(await card.evaluate((e) => getComputedStyle(e).borderColor), "rgb(255, 0, 0)");
+  await run(async () => { window.e.handle.setCamera({ x: 0, y: 0, zoom: 0.4 }); await window.e.still(); });
+  assert.ok((await red(770 * 0.4 - 2, 410 * 0.4, 5, 100 * 0.4)) >= 30);
+  assert.equal(await red(760 * 0.4 - 2, 610 * 0.4, 5, 100 * 0.4), 0);
+});
